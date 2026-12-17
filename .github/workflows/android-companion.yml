@@ -32,10 +32,10 @@ jobs:
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null
 
       - name: Create signing key
-        run: ./scripts/make-release-keystore.sh
+        run: bash ./scripts/make-release-keystore.sh
 
       - name: Build companion APK
-        run: ./gradlew --no-daemon :app:assembleRelease :app:assembleDebug
+        run: bash ./gradlew --no-daemon :app:assembleRelease :app:assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
