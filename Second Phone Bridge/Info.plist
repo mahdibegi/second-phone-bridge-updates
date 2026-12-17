@@ -19,6 +19,17 @@
 		<integer>1</integer>
 		<integer>2</integer>
 	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Bluetooth connects directly to your Android phone to sync calls, messages, and contacts.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>The camera scans the QR code shown by your Android phone to pair securely.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The microphone sends your voice into a call that is running on your Android phone.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations~ipad</key>

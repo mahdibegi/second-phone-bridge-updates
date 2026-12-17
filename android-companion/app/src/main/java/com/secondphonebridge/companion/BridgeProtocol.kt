@@ -1,0 +1,315 @@
+package com.secondphonebridge.companion
+
+import android.content.Context
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.spec.NamedParameterSpec
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+
+internal object BridgeProtocol {
+    val serviceUuid: UUID = UUID.fromString("A18D3C80-5F6B-4CC9-91CB-2D7B4A490001")
+    val phoneToAppUuid: UUID = UUID.fromString("A18D3C80-5F6B-4CC9-91CB-2D7B4A490002")
+    val appToPhoneUuid: UUID = UUID.fromString("A18D3C80-5F6B-4CC9-91CB-2D7B4A490003")
+    val cccdUuid: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    private const val prefsName = "bridge.pairing"
+    private const val refDateSeconds = 978307200.0
+
+    data class Identity(val pairingId: String, val displayName: String, val keyPair: KeyPair) {
+        val publicKeyBase64: String
+            get() = Base64.encodeToString(keyPair.public.encoded.takeLast(32).toByteArray(), Base64.NO_WRAP)
+
+        fun qrText(): String {
+            val json = JSONObject()
+                .put("version", 1)
+                .put("pairingID", pairingId)
+                .put("displayName", displayName)
+                .put("publicKey", publicKeyBase64)
+                .toString()
+            val payload = Base64.encodeToString(json.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            return "spb://pair?payload=$payload"
+        }
+    }
+
+    fun loadOrCreateIdentity(context: Context, replace: Boolean = false): Identity {
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        if (!replace) {
+            val id = prefs.getString("pairingId", null)
+            val encryptedPrivate = prefs.getString("encryptedPrivateKey", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+            val publicBytes = prefs.getString("publicKey", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+            if (id != null && encryptedPrivate != null && publicBytes != null && encryptedPrivate.size > 12) {
+                try {
+                    val keyFactory = KeyFactory.getInstance("X25519")
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, pairingStorageKey(), GCMParameterSpec(128, encryptedPrivate.copyOfRange(0, 12)))
+                    val privateBytes = cipher.doFinal(encryptedPrivate.copyOfRange(12, encryptedPrivate.size))
+                    val privateKey = keyFactory.generatePrivate(PKCS8EncodedKeySpec(privateBytes))
+                    val publicKey = keyFactory.generatePublic(X509EncodedKeySpec(x25519Prefix + publicBytes))
+                    return Identity(id, "Android phone", KeyPair(publicKey, privateKey))
+                } catch (_: Exception) { }
+            }
+        }
+        val generator = KeyPairGenerator.getInstance("X25519")
+        generator.initialize(NamedParameterSpec("X25519"))
+        val keyPair = generator.generateKeyPair()
+        val id = ByteArray(8).also { java.security.SecureRandom().nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
+        val rawPublic = keyPair.public.encoded.takeLast(32).toByteArray()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, pairingStorageKey())
+        val encryptedPrivate = cipher.iv + cipher.doFinal(keyPair.private.encoded)
+        prefs.edit()
+            .putString("pairingId", id)
+            .putString("encryptedPrivateKey", Base64.encodeToString(encryptedPrivate, Base64.NO_WRAP))
+            .remove("privateKey")
+            .putString("publicKey", Base64.encodeToString(rawPublic, Base64.NO_WRAP))
+            .apply()
+        return Identity(id, "Android phone", keyPair)
+    }
+
+    private val x25519Prefix = byteArrayOf(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00)
+
+    private fun pairingStorageKey(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val alias = "second_phone_bridge_pairing"
+        if (store.containsAlias(alias)) return store.getKey(alias, null) as SecretKey
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    fun deriveSessionKey(identity: Identity, remoteRawPublic: ByteArray): ByteArray {
+        val remotePublic = KeyFactory.getInstance("X25519")
+            .generatePublic(X509EncodedKeySpec(x25519Prefix + remoteRawPublic))
+        val agreement = KeyAgreement.getInstance("X25519")
+        agreement.init(identity.keyPair.private)
+        agreement.doPhase(remotePublic, true)
+        val sharedSecret = agreement.generateSecret()
+        val salt = identity.pairingId.toByteArray(Charsets.UTF_8)
+        val info = "SecondPhoneBridge.v1".toByteArray(Charsets.UTF_8)
+        val prk = hmac(salt, sharedSecret)
+        return hmac(prk, info + byteArrayOf(1)).copyOf(32)
+    }
+
+    fun encryptPacket(packet: JSONObject, key: ByteArray): JSONObject {
+        val nonce = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        val encrypted = cipher.doFinal(packet.toString().toByteArray(Charsets.UTF_8))
+        val combined = nonce + encrypted
+        return JSONObject().put("type", "secure").put("combined", Base64.encodeToString(combined, Base64.NO_WRAP))
+    }
+
+    fun decryptEnvelope(envelope: JSONObject, key: ByteArray): JSONObject {
+        val combined = Base64.decode(envelope.getString("combined"), Base64.NO_WRAP)
+        require(combined.size > 28)
+        val nonce = combined.copyOfRange(0, 12)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        return JSONObject(String(cipher.doFinal(combined.copyOfRange(12, combined.size)), Charsets.UTF_8))
+    }
+
+    fun frame(json: JSONObject): ByteArray {
+        val body = json.toString().toByteArray(Charsets.UTF_8)
+        require(body.size <= 1_000_000)
+        val length = body.size
+        return byteArrayOf(
+            (length ushr 24).toByte(),
+            (length ushr 16).toByte(),
+            (length ushr 8).toByte(),
+            length.toByte()
+        ) + body
+    }
+
+    fun dateSinceReference(millis: Long): Double = millis / 1000.0 - refDateSeconds
+
+    fun contactsJson(context: Context): JSONArray {
+        val result = JSONArray()
+        if (context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
+        val resolver = context.contentResolver
+        val projection = arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone._ID, android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
+        resolver.query(android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI, projection, null, null, "${android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} COLLATE NOCASE ASC")?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone._ID)
+            val nameColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numberColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
+            while (cursor.moveToNext() && result.length() < 1000) {
+                val name = cursor.getString(nameColumn) ?: continue
+                val phone = cursor.getString(numberColumn) ?: continue
+                val initials = name.split(Regex("\\s+")).take(2).mapNotNull { it.firstOrNull()?.toString() }.joinToString("")
+                result.put(JSONObject().put("id", cursor.getString(idColumn)).put("name", name).put("phone", phone).put("initials", initials))
+            }
+        }
+        return result
+    }
+
+    fun conversationsJson(context: Context): JSONArray {
+        val result = JSONArray()
+        if (context.checkSelfPermission(android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            android.provider.Telephony.Sms.getDefaultSmsPackage(context) != context.packageName) return result
+        val groups = linkedMapOf<String, MutableList<JSONObject>>()
+        val projection = arrayOf("_id", "address", "body", "date", "type")
+        context.contentResolver.query(android.provider.Telephony.Sms.CONTENT_URI, projection, null, null, "date DESC")?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow("_id")
+            val addressColumn = cursor.getColumnIndexOrThrow("address")
+            val bodyColumn = cursor.getColumnIndexOrThrow("body")
+            val dateColumn = cursor.getColumnIndexOrThrow("date")
+            val typeColumn = cursor.getColumnIndexOrThrow("type")
+            while (cursor.moveToNext()) {
+                val phone = cursor.getString(addressColumn) ?: continue
+                val body = cursor.getString(bodyColumn) ?: continue
+                val id = cursor.getLong(idColumn).toString()
+                val millis = cursor.getLong(dateColumn)
+                val outgoing = cursor.getInt(typeColumn) == android.provider.Telephony.Sms.MESSAGE_TYPE_SENT
+                val item = JSONObject()
+                    .put("id", id)
+                    .put("text", body)
+                    .put("date", dateSinceReference(millis))
+                    .put("isOutgoing", outgoing)
+                    .put("isDemo", false)
+                val messages = groups.getOrPut(phone) { mutableListOf() }
+                if (messages.size < 100) messages.add(item)
+            }
+        }
+        val namesByNumber = linkedMapOf<String, Pair<String, String>>()
+        val contacts = contactsJson(context)
+        for (i in 0 until contacts.length()) {
+            val contact = contacts.getJSONObject(i)
+            namesByNumber[contact.getString("phone")] = contact.getString("id") to contact.getString("name")
+        }
+        for ((phone, messages) in groups) {
+            val contact = namesByNumber[phone]
+            val ordered = JSONArray()
+            messages.sortedBy { it.getDouble("date") }.forEach { ordered.put(it) }
+            result.put(JSONObject()
+                .put("id", phone)
+                .put("contactID", contact?.first ?: phone)
+                .put("contactName", contact?.second ?: phone)
+                .put("phone", phone)
+                .put("messages", ordered))
+        }
+        return result
+    }
+
+    fun callsJson(context: Context): JSONArray {
+        val result = JSONArray()
+        if (context.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
+        val contactNames = linkedMapOf<String, String>()
+        val contacts = contactsJson(context)
+        for (i in 0 until contacts.length()) {
+            val contact = contacts.getJSONObject(i)
+            contactNames[normalizeNumber(contact.getString("phone"))] = contact.getString("name")
+        }
+        val projection = arrayOf("_id", "number", "date", "type", "duration")
+        context.contentResolver.query(android.provider.CallLog.Calls.CONTENT_URI, projection, null, null, "date DESC")?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow("_id")
+            val phoneColumn = cursor.getColumnIndexOrThrow("number")
+            val dateColumn = cursor.getColumnIndexOrThrow("date")
+            val typeColumn = cursor.getColumnIndexOrThrow("type")
+            val durationColumn = cursor.getColumnIndexOrThrow("duration")
+            while (cursor.moveToNext() && result.length() < 100) {
+                val phone = cursor.getString(phoneColumn) ?: "Unknown"
+                val type = cursor.getInt(typeColumn)
+                val direction = when (type) {
+                    android.provider.CallLog.Calls.INCOMING_TYPE -> "incoming"
+                    android.provider.CallLog.Calls.MISSED_TYPE, android.provider.CallLog.Calls.REJECTED_TYPE -> "missed"
+                    else -> "outgoing"
+                }
+                result.put(JSONObject()
+                    .put("id", cursor.getString(idColumn))
+                    .put("contactName", contactNames[normalizeNumber(phone)] ?: phone)
+                    .put("phone", phone)
+                    .put("date", dateSinceReference(cursor.getLong(dateColumn)))
+                    .put("direction", direction)
+                    .put("duration", cursor.getInt(durationColumn))
+                    .put("isDemo", false))
+            }
+        }
+        return result
+    }
+
+    fun simsJson(context: Context): JSONArray {
+        val result = JSONArray()
+        if (context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
+        val manager = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as android.telephony.SubscriptionManager
+        val subscriptions = try { manager.activeSubscriptionInfoList.orEmpty() } catch (_: SecurityException) { emptyList() }
+        subscriptions.forEachIndexed { index, info ->
+            val label = info.displayName?.toString()?.takeIf { it.isNotBlank() } ?: "SIM ${index + 1}"
+            val lastDigits = info.number?.takeLast(4)?.let { "•••• $it" }
+            result.put(JSONObject().put("id", info.subscriptionId.toString()).put("name", label).put("number", lastDigits))
+        }
+        return result
+    }
+
+    fun syncPacket(context: Context): JSONObject = JSONObject()
+        .put("type", "sync.result")
+        .put("contacts", contactsJson(context))
+        .put("conversations", conversationsJson(context))
+        .put("calls", callsJson(context))
+        .put("sims", simsJson(context))
+
+    private fun normalizeNumber(value: String): String = value.filter { it.isDigit() }
+
+    // G.711 µ-law, matching the iPhone's decoder: 8 kHz mono, 8 bits per sample.
+    private const val mulawBias = 0x84
+    private const val mulawClip = 32635
+
+    fun mulawEncode(samples: ShortArray, count: Int): ByteArray {
+        val out = ByteArray(count)
+        for (i in 0 until count) {
+            var value = samples[i].toInt()
+            val sign = if (value < 0) 0x80 else 0
+            if (value < 0) value = -value
+            if (value > mulawClip) value = mulawClip
+            value += mulawBias
+            var exponent = 7
+            var mask = 0x4000
+            while (exponent > 0 && (value and mask) == 0) {
+                exponent--
+                mask = mask shr 1
+            }
+            val mantissa = (value shr (exponent + 3)) and 0x0F
+            out[i] = ((sign or (exponent shl 4) or mantissa).inv() and 0xFF).toByte()
+        }
+        return out
+    }
+
+    fun mulawDecode(data: ByteArray): ShortArray {
+        val out = ShortArray(data.size)
+        for (i in data.indices) {
+            val value = (data[i].toInt() and 0xFF) xor 0xFF
+            var magnitude = ((value and 0x0F) shl 3) + mulawBias
+            magnitude = magnitude shl ((value and 0x70) shr 4)
+            val sample = magnitude - mulawBias
+            out[i] = (if ((value and 0x80) != 0) -sample else sample).toShort()
+        }
+        return out
+    }
+
+    private fun hmac(key: ByteArray, data: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(data)
+    }
+}

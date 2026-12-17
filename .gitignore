@@ -2,3 +2,9 @@
 xcuserdata/
 build/
 DerivedData/
+
+# Android companion build output and local SDK/signing files
+android-companion/.gradle/
+android-companion/local.properties
+android-companion/keystore/
+android-companion/app/build/
