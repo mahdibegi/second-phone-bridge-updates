@@ -1,0 +1,38 @@
+name: iOS unsigned IPA
+
+on:
+  push:
+    paths:
+      - "Second Phone Bridge/**"
+      - ".github/workflows/ios-unsigned.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build device app (unsigned)
+        run: |
+          xcodebuild \
+            -project "Second Phone Bridge.xcodeproj" \
+            -scheme "Second Phone Bridge" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R "build/Build/Products/Release-iphoneos/Second Phone Bridge.app" Payload/
+          zip -qry second-phone-bridge-unsigned.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: second-phone-bridge-ios-unsigned
+          path: second-phone-bridge-unsigned.ipa
+          if-no-files-found: error
