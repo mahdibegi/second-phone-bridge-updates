@@ -4,14 +4,19 @@ import android.content.Context
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.PublicKey
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
 import java.security.spec.PKCS8EncodedKeySpec
-import java.security.spec.X509EncodedKeySpec
 import java.util.UUID
+import java.math.BigInteger
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.KeyGenerator
@@ -31,8 +36,9 @@ internal object BridgeProtocol {
     private const val refDateSeconds = 978307200.0
 
     data class Identity(val pairingId: String, val displayName: String, val keyPair: KeyPair) {
+        /// Uncompressed P-256 point (0x04 || X || Y), the form CryptoKit exchanges.
         val publicKeyBase64: String
-            get() = Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP)
+            get() = Base64.encodeToString(rawPublicKey(keyPair.public), Base64.NO_WRAP)
 
         fun qrText(): String {
             val json = JSONObject()
@@ -63,7 +69,7 @@ internal object BridgeProtocol {
                     cipher.init(Cipher.DECRYPT_MODE, pairingStorageKey(), GCMParameterSpec(128, encryptedPrivate.copyOfRange(0, 12)))
                     val privateBytes = cipher.doFinal(encryptedPrivate.copyOfRange(12, encryptedPrivate.size))
                     val privateKey = keyFactory.generatePrivate(PKCS8EncodedKeySpec(privateBytes))
-                    val publicKey = keyFactory.generatePublic(X509EncodedKeySpec(publicBytes))
+                    val publicKey = publicKeyFromRaw(publicBytes)
                     return Identity(id, "Android phone", KeyPair(publicKey, privateKey))
                 } catch (_: Exception) { }
             }
@@ -80,10 +86,25 @@ internal object BridgeProtocol {
             .putString("pairingId", id)
             .putString("encryptedPrivateKey", Base64.encodeToString(encryptedPrivate, Base64.NO_WRAP))
             .remove("privateKey")
-            .putString("publicKey", Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP))
+            .putString("publicKey", Base64.encodeToString(rawPublicKey(keyPair.public), Base64.NO_WRAP))
             .remove("keyScheme")
             .apply()
         return Identity(id, "Android phone", keyPair)
+    }
+
+    private fun rawPublicKey(publicKey: PublicKey): ByteArray {
+        val encoded = publicKey.encoded
+        // SubjectPublicKeyInfo for P-256 ends with the 65-byte uncompressed point.
+        return encoded.copyOfRange(encoded.size - 65, encoded.size)
+    }
+
+    private fun publicKeyFromRaw(raw: ByteArray): PublicKey {
+        require(raw.size == 65 && raw[0] == 0x04.toByte()) { "Unsupported public key" }
+        val parameters = AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }
+        val spec = parameters.getParameterSpec(ECParameterSpec::class.java)
+        val x = BigInteger(1, raw.copyOfRange(1, 33))
+        val y = BigInteger(1, raw.copyOfRange(33, 65))
+        return KeyFactory.getInstance("EC").generatePublic(ECPublicKeySpec(ECPoint(x, y), spec))
     }
 
     private fun pairingStorageKey(): SecretKey {
@@ -102,9 +123,8 @@ internal object BridgeProtocol {
         return generator.generateKey()
     }
 
-    fun deriveSessionKey(identity: Identity, remotePublicDer: ByteArray): ByteArray {
-        val remotePublic = KeyFactory.getInstance("EC")
-            .generatePublic(X509EncodedKeySpec(remotePublicDer))
+    fun deriveSessionKey(identity: Identity, remoteRawPublic: ByteArray): ByteArray {
+        val remotePublic = publicKeyFromRaw(remoteRawPublic)
         val agreement = KeyAgreement.getInstance("ECDH")
         agreement.init(identity.keyPair.private)
         agreement.doPhase(remotePublic, true)

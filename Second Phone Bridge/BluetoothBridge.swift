@@ -64,7 +64,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
     private func configureSession(payload: PairingPayload, privateKey: P256.KeyAgreement.PrivateKey) {
         do {
             guard let remoteKeyData = Data(base64Encoded: payload.publicKey) else { throw PairingError.invalidCode }
-            let remoteKey = try P256.KeyAgreement.PublicKey(derRepresentation: remoteKeyData)
+            let remoteKey = try P256.KeyAgreement.PublicKey(rawRepresentation: remoteKeyData)
             let sharedSecret = try privateKey.sharedSecretFromKeyAgreement(with: remoteKey)
             let key = sharedSecret.hkdfDerivedSymmetricKey(
                 using: SHA256.self,
@@ -416,7 +416,7 @@ extension BluetoothBridge: CBPeripheralDelegate {
         // A larger ATT MTU means fewer round trips per call-audio frame.
         peripheral.maximumWriteValueLength(for: .withResponse)
         guard let pairing, let privateKey else { return }
-        let localPublicKey = privateKey.publicKey.derRepresentation.base64EncodedString()
+        let localPublicKey = privateKey.publicKey.rawRepresentation.base64EncodedString()
         send(BridgePacket(type: "hello", pairingID: pairing.pairingID, publicKey: localPublicKey))
     }
 
