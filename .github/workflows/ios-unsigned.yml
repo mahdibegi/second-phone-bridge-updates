@@ -15,6 +15,7 @@ jobs:
 
       - name: Build device app (unsigned)
         run: |
+          set +e
           xcodebuild \
             -project "Second Phone Bridge.xcodeproj" \
             -scheme "Second Phone Bridge" \
@@ -22,7 +23,11 @@ jobs:
             -sdk iphoneos \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_REQUIRED=NO > build.log 2>&1
+          status=$?
+          echo "--- compiler errors ---"
+          grep -nE "error:|BUILD (FAILED|SUCCEEDED)" build.log | tail -40
+          exit $status
 
       - name: Package unsigned IPA
         run: |
