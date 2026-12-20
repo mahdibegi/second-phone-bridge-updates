@@ -98,8 +98,23 @@ class MainActivity : Activity() {
             textSize = 12f
             setTextColor(Color.rgb(105, 117, 132))
             gravity = Gravity.CENTER
+            setTextIsSelectable(true)
+        }
+        code.setOnLongClickListener {
+            copyToClipboard("pairing-id", identity.pairingId)
+            Toast.makeText(this, "Pairing ID copied — paste it on the iPhone", Toast.LENGTH_SHORT).show()
+            true
         }
         root.addView(code, matchWrap())
+
+        val shareCodeButton = Button(this).apply {
+            text = "Copy pairing link"
+            setOnClickListener {
+                copyToClipboard("pairing-link", identity.qrText())
+                Toast.makeText(this, "Pairing link copied — paste it on the iPhone", Toast.LENGTH_LONG).show()
+            }
+        }
+        root.addView(shareCodeButton, matchWrap())
 
         val refreshButton = Button(this).apply {
             text = "Create a new pairing code"
@@ -151,6 +166,11 @@ class MainActivity : Activity() {
         }
         root.addView(filesText, matchWrap())
         setContentView(scroll)
+    }
+
+    private fun copyToClipboard(label: String, value: String) {
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
     }
 
     private fun refreshReceivedFiles() {

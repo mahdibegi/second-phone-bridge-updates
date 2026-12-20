@@ -1988,7 +1988,9 @@ private struct PairingView: View {
             _ = try PairingPayload.parse(scannedCode)
             showingConsent = true
         } catch {
-            alertMessage = L10n.text("invalidPairingCode", language: store.language)
+            let trimmed = scannedCode.trimmingCharacters(in: .whitespacesAndNewlines)
+            let looksLikeIDOnly = (8...32).contains(trimmed.count) && trimmed.allSatisfy(\.isHexDigit)
+            alertMessage = L10n.text(looksLikeIDOnly ? "pairingIDOnlyHint" : "invalidPairingCode", language: store.language)
         }
     }
 }
