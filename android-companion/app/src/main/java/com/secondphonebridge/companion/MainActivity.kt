@@ -194,11 +194,13 @@ class MainActivity : Activity() {
             Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.ANSWER_PHONE_CALLS,
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.BLUETOOTH_ADVERTISE
+            Manifest.permission.RECORD_AUDIO
         )
+        if (Build.VERSION.SDK_INT >= 31) {
+            values.add(Manifest.permission.BLUETOOTH_SCAN)
+            values.add(Manifest.permission.BLUETOOTH_CONNECT)
+            values.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+        }
         if (Build.VERSION.SDK_INT >= 33) values.add(Manifest.permission.POST_NOTIFICATIONS)
         return values.toTypedArray()
     }

@@ -14,10 +14,12 @@ android {
 
     defaultConfig {
         applicationId = "com.secondphonebridge.companion"
-        minSdk = 33
+        // Android 10 is the floor: it is the first version whose audio APIs the bridge probes,
+        // and it lets the app install on phones older than Android 13.
+        minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     signingConfigs {

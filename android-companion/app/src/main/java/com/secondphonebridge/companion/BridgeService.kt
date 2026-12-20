@@ -514,8 +514,19 @@ class BridgePeripheral(private val service: BridgeService) {
         }
         try {
             val simId = packet.optString("simID")
-            val defaultManager = context.getSystemService(SmsManager::class.java)
-            val manager = if (simId.isNotBlank()) defaultManager.createForSubscriptionId(simId.toInt()) else defaultManager
+            val manager = if (Build.VERSION.SDK_INT >= 31) {
+                val defaultManager = context.getSystemService(SmsManager::class.java)
+                if (simId.isNotBlank()) defaultManager.createForSubscriptionId(simId.toInt()) else defaultManager
+            } else {
+                @Suppress("DEPRECATION")
+                val defaultManager = SmsManager.getDefault()
+                if (simId.isNotBlank()) {
+                    @Suppress("DEPRECATION")
+                    SmsManager.getSmsManagerForSubscriptionId(simId.toInt())
+                } else {
+                    defaultManager
+                }
+            }
             val callbackIntent = Intent(context, SmsSentReceiver::class.java)
                 .setAction(SmsSentReceiver.ACTION_SENT)
                 .putExtra("phone", phone)

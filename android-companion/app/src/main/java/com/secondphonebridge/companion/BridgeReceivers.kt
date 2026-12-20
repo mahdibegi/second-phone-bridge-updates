@@ -82,7 +82,13 @@ class SmsRespondService : Service() {
         if (!phone.isNullOrBlank() && !text.isNullOrBlank() &&
             checkSelfPermission(android.Manifest.permission.SEND_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             try {
-                getSystemService(SmsManager::class.java).sendTextMessage(phone, null, text, null, null)
+                val manager = if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    getSystemService(SmsManager::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    SmsManager.getDefault()
+                }
+                manager.sendTextMessage(phone, null, text, null, null)
             } catch (_: Exception) {
                 Toast.makeText(this, "Could not send message", Toast.LENGTH_SHORT).show()
             }
