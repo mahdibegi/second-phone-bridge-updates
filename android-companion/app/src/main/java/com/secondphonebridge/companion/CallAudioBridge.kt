@@ -53,23 +53,47 @@ class CallAudioBridge(
     private var uplinkTrack: AudioTrack? = null
     private var uplinkUnavailable = false
     @Volatile private var capability = Capability.UNKNOWN
+    private val probeLock = Any()
+    private val pendingProbeCallbacks = mutableListOf<(Capability) -> Unit>()
 
     fun currentCapability(): Capability = capability
 
-    /** Probes the device once and reports the result; safe to call from the UI thread. */
-    fun probe(onResult: ((Capability) -> Unit)? = null) {
-        if (!probing.compareAndSet(false, true)) return
+    /** Probes the device once, safely fan-outs the result, and can be requested from the UI thread. */
+    fun probe(force: Boolean = false, onResult: ((Capability) -> Unit)? = null) {
+        var shouldStartProbe = false
+        var knownCapability: Capability? = null
+        synchronized(probeLock) {
+            if (force && !probing.get() && !capturing.get()) {
+                capability = Capability.UNKNOWN
+                captureSource = 0
+            }
+            if (capability != Capability.UNKNOWN) {
+                knownCapability = capability
+            } else {
+                if (onResult != null) pendingProbeCallbacks.add(onResult)
+                shouldStartProbe = probing.compareAndSet(false, true)
+            }
+        }
+        if (knownCapability != null) {
+            onResult?.invoke(knownCapability!!)
+            return
+        }
+        if (!shouldStartProbe) return
         thread(name = "spb-call-audio-probe", isDaemon = true) {
             val source = findCaptureSource()
-            captureSource = source
-            capability = when {
+            val result = when {
                 source == 0 -> Capability.UNSUPPORTED
                 hasSystemAudioAccess() -> Capability.TWO_WAY
                 else -> Capability.DOWNLINK_ONLY
             }
-            probing.set(false)
+            captureSource = source
+            val callbacks = synchronized(probeLock) {
+                capability = result
+                probing.set(false)
+                pendingProbeCallbacks.toList().also { pendingProbeCallbacks.clear() }
+            }
             emit(statusPacket())
-            onResult?.invoke(capability)
+            callbacks.forEach { callback -> callback(result) }
         }
     }
 

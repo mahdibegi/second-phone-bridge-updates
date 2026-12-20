@@ -6,10 +6,11 @@ messages through the phone's own SIMs, and relays the cellular call audio.
 
 ## What it needs
 
-- Android 13 (API 33) or newer, with Bluetooth LE.
-- Permissions the app asks for on first launch: nearby devices (Bluetooth), contacts, call log,
-  phone state, phone calls, and microphone.
-- To sync and send SMS it must be the default SMS app, which the main screen offers to set up.
+- Android 10 (API 29) or newer, with Bluetooth LE.
+- The Android home screen shows pairing/connection state, Calls and SMS readiness, and an actionable call-audio capability check. Settings explains permissions, SMS default-app setup, pairing-code reset, and locally received files.
+- Required permissions are explained before the system prompt: nearby devices (Bluetooth on Android 12+), contacts, call log, and phone state. Phone-call control and microphone access are separate optional grants; notification permission is optional.
+- The app supports English and Persian, follows the system light/dark setting, and mirrors its layout for Persian RTL.
+- To sync and send SMS it must be the default SMS app, which Settings offers to set up.
 
 ## Build the APK
 

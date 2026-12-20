@@ -55,8 +55,21 @@ class BridgeService : Service() {
     }
 
     fun updateStatus(message: String) {
+        val preferences = getSharedPreferences("bridge.ui", MODE_PRIVATE)
+        val lower = message.lowercase()
+        val connected = when {
+            lower.contains("secure connection established") || lower.contains("secure link ready") -> true
+            lower.contains("disconnected") || lower.contains("ready to pair") ||
+                lower.contains("waiting for iphone") || lower.contains("advertising for reconnection") ||
+                lower.contains("bluetooth is off") || lower.contains("bluetooth is unavailable") ||
+                lower.contains("could not open bluetooth") || lower.contains("advertising failed") -> false
+            else -> preferences.getBoolean("connected", false)
+        }
+        preferences.edit().putString("message", message).putBoolean("connected", connected).apply()
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(message))
-        sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra("message", message))
+        sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName)
+            .putExtra("message", message)
+            .putExtra("connected", connected))
     }
 
     private fun createNotificationChannel() {
@@ -171,6 +184,28 @@ class BridgePeripheral(private val service: BridgeService) {
 
     fun sendIncomingSms(phone: String, text: String) {
         sendSecure(JSONObject().put("type", "sms.received").put("phone", phone).put("text", text))
+    }
+
+    fun checkCallAudio(onComplete: (String) -> Unit) {
+        callAudio.probe(onResult = { capability ->
+            val summary = when (capability) {
+                CallAudioBridge.Capability.TWO_WAY -> context.getString(R.string.audio_two_way)
+                CallAudioBridge.Capability.DOWNLINK_ONLY -> context.getString(R.string.audio_downlink)
+                CallAudioBridge.Capability.UNSUPPORTED -> context.getString(R.string.audio_unsupported)
+                CallAudioBridge.Capability.UNKNOWN -> context.getString(R.string.audio_unknown)
+            }
+            context.getSharedPreferences("bridge.ui", Context.MODE_PRIVATE)
+                .edit().putString("audioSummary", summary).apply()
+            service.updateStatus(context.getString(R.string.audio_check_complete))
+            onComplete(summary)
+        }, force = true)
+    }
+
+    private fun audioSummary(capability: CallAudioBridge.Capability): String = when (capability) {
+        CallAudioBridge.Capability.TWO_WAY -> context.getString(R.string.audio_two_way)
+        CallAudioBridge.Capability.DOWNLINK_ONLY -> context.getString(R.string.audio_downlink)
+        CallAudioBridge.Capability.UNSUPPORTED -> context.getString(R.string.audio_unsupported)
+        CallAudioBridge.Capability.UNKNOWN -> context.getString(R.string.audio_unknown)
     }
 
     fun sendIncomingCall(phone: String) {
@@ -367,9 +402,13 @@ class BridgePeripheral(private val service: BridgeService) {
                 return
             }
             remotePublicKey = remoteKey
-            sendPlain(JSONObject().put("type", "hello.ack").put("pairingID", identity.pairingId))
+            sendPlain(JSONObject().put("type", "hello.ack").put("pairingID", identity.pairingId).put("publicKey", identity.publicKeyBase64))
             sendSecure(JSONObject().put("type", "secure.ready"))
-            callAudio.probe()
+            callAudio.probe { capability ->
+                context.getSharedPreferences("bridge.ui", Context.MODE_PRIVATE)
+                    .edit().putString("audioSummary", audioSummary(capability)).apply()
+                service.updateStatus(context.getString(R.string.audio_check_complete))
+            }
             service.updateStatus("Secure connection established")
             return
         }

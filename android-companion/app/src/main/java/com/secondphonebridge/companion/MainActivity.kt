@@ -2,14 +2,24 @@ package com.secondphonebridge.companion
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.role.RoleManager
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
@@ -21,240 +31,714 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 
 class MainActivity : Activity() {
-    private lateinit var identity: BridgeProtocol.Identity
-    private lateinit var statusText: TextView
-    private lateinit var qrImage: ImageView
-    private lateinit var roleButton: Button
-    private lateinit var filesText: TextView
+    private enum class Tab { HOME, SETTINGS }
+
+    private var identity: BridgeProtocol.Identity? = null
+    private var identityError: String? = null
+    private var selectedTab = Tab.HOME
+    private var receiverRegistered = false
+    private lateinit var content: LinearLayout
+    private lateinit var homeButton: TextView
+    private lateinit var settingsButton: TextView
+    private lateinit var smsRoleButton: Button
+    private lateinit var connectionMessage: String
+    private var securelyConnected = false
+
+    private val uiPreferences by lazy { getSharedPreferences("bridge.ui", Context.MODE_PRIVATE) }
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != BridgeService.ACTION_STATUS) return
+            connectionMessage = intent.getStringExtra("message") ?: getString(R.string.waiting_for_iphone)
+            securelyConnected = intent.getBooleanExtra("connected", false)
+            if (::content.isInitialized) renderContent()
+        }
+    }
+
     private val smsRoleRequest = 108
     private val permissionsRequest = 109
 
+    private val darkMode: Boolean
+        get() = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+    private val pageColor get() = if (darkMode) Color.rgb(17, 19, 29) else Color.rgb(246, 247, 251)
+    private val surfaceColor get() = if (darkMode) Color.rgb(29, 32, 45) else Color.WHITE
+    private val textColor get() = if (darkMode) Color.rgb(245, 246, 250) else Color.rgb(27, 32, 45)
+    private val mutedColor get() = if (darkMode) Color.rgb(169, 174, 190) else Color.rgb(105, 112, 128)
+    private val lineColor get() = if (darkMode) Color.rgb(55, 59, 75) else Color.rgb(230, 232, 239)
+    private val accentColor get() = Color.rgb(105, 78, 235)
+    private val successColor get() = if (darkMode) Color.rgb(117, 218, 169) else Color.rgb(28, 144, 101)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        identity = try {
-            BridgeProtocol.loadOrCreateIdentity(this)
+        connectionMessage = uiPreferences.getString("message", getString(R.string.waiting_for_iphone)) ?: getString(R.string.waiting_for_iphone)
+        securelyConnected = uiPreferences.getBoolean("connected", false)
+        configureSystemBars()
+        try {
+            identity = BridgeProtocol.loadOrCreateIdentity(this)
         } catch (error: Exception) {
-            val fallback = android.widget.TextView(this).apply {
-                text = "This phone could not create the pairing key: ${error.localizedMessage ?: "unknown error"}"
-                setPadding(dp(24), dp(48), dp(24), dp(24))
-            }
-            setContentView(fallback)
-            return
+            identityError = error.localizedMessage ?: error.javaClass.simpleName
         }
         buildScreen()
         refreshRoleButton()
-        if (!hasBasePermissions()) requestBasePermissions() else startBridgeService()
+        if (hasBasePermissions()) startBridgeService()
     }
 
-    private fun buildScreen() {
-        val background = Color.rgb(245, 247, 250)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(24), dp(28), dp(24), dp(24))
-            setBackgroundColor(background)
-        }
-        val scroll = ScrollView(this).apply { addView(root) }
-
-        val title = TextView(this).apply {
-            text = "Second Phone Bridge"
-            textSize = 25f
-            setTextColor(Color.rgb(25, 38, 56))
-            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-        }
-        root.addView(title, matchWrap())
-
-        val subtitle = TextView(this).apply {
-            text = "Keep this Android phone nearby. Scan the code from the iPhone app to connect directly over encrypted Bluetooth."
-            textSize = 15f
-            setTextColor(Color.rgb(93, 106, 123))
-            gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(12))
-        }
-        root.addView(subtitle, matchWrap())
-
-        statusText = TextView(this).apply {
-            text = "Preparing secure pairing…"
-            textSize = 14f
-            setTextColor(Color.rgb(37, 110, 88))
-            gravity = Gravity.CENTER
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            setBackgroundColor(Color.rgb(227, 242, 236))
-        }
-        root.addView(statusText, matchWrap())
-
-        qrImage = ImageView(this).apply {
-            setBackgroundColor(Color.WHITE)
-            contentDescription = "Secure phone pairing QR code"
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-        }
-        root.addView(qrImage, LinearLayout.LayoutParams(dp(264), dp(264)).apply { topMargin = dp(18); bottomMargin = dp(10) })
-        renderQr(identity.qrText())
-
-        val code = TextView(this).apply {
-            text = "Pairing ID  ${identity.pairingId.uppercase()}"
-            textSize = 12f
-            setTextColor(Color.rgb(105, 117, 132))
-            gravity = Gravity.CENTER
-            setTextIsSelectable(true)
-        }
-        code.setOnLongClickListener {
-            copyToClipboard("pairing-id", identity.pairingId)
-            Toast.makeText(this@MainActivity, "Pairing ID copied — paste it on the iPhone", Toast.LENGTH_SHORT).show()
-            true
-        }
-        root.addView(code, matchWrap())
-
-        val shareCodeButton = Button(this).apply {
-            text = "Copy pairing link"
-            setOnClickListener {
-                copyToClipboard("pairing-link", identity.qrText())
-                Toast.makeText(this@MainActivity, "Pairing link copied — paste it on the iPhone", Toast.LENGTH_LONG).show()
+    override fun onStart() {
+        super.onStart()
+        if (!receiverRegistered) {
+            val filter = IntentFilter(BridgeService.ACTION_STATUS)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(statusReceiver, filter)
             }
+            receiverRegistered = true
         }
-        root.addView(shareCodeButton, matchWrap())
-
-        val refreshButton = Button(this).apply {
-            text = "Create a new pairing code"
-            setOnClickListener {
-                identity = BridgeProtocol.loadOrCreateIdentity(this@MainActivity, replace = true)
-                renderQr(identity.qrText())
-                Toast.makeText(this@MainActivity, "Show this new code to the iPhone", Toast.LENGTH_SHORT).show()
-            }
-        }
-        root.addView(refreshButton, matchWrap())
-
-        roleButton = Button(this).apply {
-            setOnClickListener { requestSmsRole() }
-        }
-        root.addView(roleButton, matchWrap())
-
-        val privacy = TextView(this).apply {
-            text = "Messages, contacts and call history sync only after approval on the iPhone. Data moves directly between your phones and is encrypted in transit. No account or relay server is used."
-            textSize = 13f
-            setTextColor(Color.rgb(93, 106, 123))
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(18), dp(8), dp(12))
-        }
-        root.addView(privacy, matchWrap())
-
-        val limitation = TextView(this).apply {
-            text = "Call audio is relayed to the iPhone over the same encrypted link. Most phones let you hear the caller on the iPhone; putting your voice into the call depends on the phone — the app checks this and tells you which one it can do."
-            textSize = 12f
-            setTextColor(Color.rgb(145, 85, 26))
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            setBackgroundColor(Color.rgb(255, 243, 224))
-        }
-        root.addView(limitation, matchWrap())
-
-        val filesTitle = TextView(this).apply {
-            text = "Received files"
-            textSize = 17f
-            setTextColor(Color.rgb(25, 38, 56))
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setPadding(0, dp(20), 0, dp(6))
-        }
-        root.addView(filesTitle, matchWrap())
-
-        filesText = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.rgb(93, 106, 123))
-            setPadding(0, 0, 0, dp(8))
-        }
-        root.addView(filesText, matchWrap())
-        setContentView(scroll)
+        connectionMessage = uiPreferences.getString("message", connectionMessage) ?: connectionMessage
+        securelyConnected = uiPreferences.getBoolean("connected", securelyConnected)
+        renderContent()
     }
 
-    private fun copyToClipboard(label: String, value: String) {
-        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
-        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
-    }
-
-    private fun refreshReceivedFiles() {
-        val dir = getExternalFilesDir("Received") ?: filesDir
-        val files = dir.listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
-        filesText.text = if (files.isEmpty()) "No files received yet" else files.joinToString("\n") { "${it.name}  (${it.length() / 1024 + 1} KB)" }
+    override fun onStop() {
+        if (receiverRegistered) {
+            unregisterReceiver(statusReceiver)
+            receiverRegistered = false
+        }
+        super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::filesText.isInitialized) refreshReceivedFiles()
+        if (::smsRoleButton.isInitialized) refreshRoleButton()
+        if (::content.isInitialized) renderContent()
     }
 
-    private fun renderQr(value: String) {
-        try {
-            val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, 640, 640)
-            val pixels = IntArray(matrix.width * matrix.height)
-            for (y in 0 until matrix.height) for (x in 0 until matrix.width) {
-                pixels[y * matrix.width + x] = if (matrix[x, y]) Color.BLACK else Color.WHITE
-            }
-            qrImage.setImageBitmap(Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.RGB_565))
-        } catch (_: Exception) {
-            statusText.text = "Could not create pairing QR code"
+    private fun configureSystemBars() {
+        window.statusBarColor = pageColor
+        window.navigationBarColor = pageColor
+        window.decorView.systemUiVisibility = if (darkMode) 0 else
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+    }
+
+    private fun buildScreen() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pageColor)
+        }
+        root.addView(buildHeader(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            isFillViewport = true
+        }
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(20))
+        }
+        scroll.addView(content)
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(buildBottomBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        setContentView(root)
+        renderContent()
+    }
+
+    private fun buildHeader(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(12))
+        }
+        val mark = TextView(this).apply {
+            text = "⌁"
+            textSize = 28f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = rounded(accentColor, dp(18))
+        }
+        row.addView(mark, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+        titles.addView(label(getString(R.string.app_name), 18f, textColor, true))
+        titles.addView(label(getString(R.string.app_subtitle), 12f, mutedColor))
+        row.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val help = TextView(this).apply {
+            text = "?"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(accentColor)
+            background = rounded(surfaceColor, dp(24), lineColor)
+            contentDescription = getString(R.string.help)
+            setOnClickListener { showHelp() }
+        }
+        row.addView(help, LinearLayout.LayoutParams(dp(42), dp(42)))
+        return row
+    }
+
+    private fun buildBottomBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(16))
+            background = rounded(surfaceColor, dp(28), lineColor)
+        }
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(if (darkMode) Color.rgb(23, 25, 36) else Color.rgb(243, 243, 249), dp(24))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        homeButton = navItem(R.string.home, "⌂") { selectedTab = Tab.HOME; renderContent() }
+        settingsButton = navItem(R.string.settings, "⚙") { selectedTab = Tab.SETTINGS; renderContent() }
+        nav.addView(homeButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        nav.addView(settingsButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        bar.addView(nav, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val qr = TextView(this).apply {
+            text = "▦"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = rounded(accentColor, dp(30))
+            contentDescription = getString(R.string.show_pairing_qr)
+            setOnClickListener { showPairingDialog() }
+        }
+        val qrParams = LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginStart = dp(12) }
+        bar.addView(qr, qrParams)
+        return bar
+    }
+
+    private fun navItem(title: Int, glyph: String, action: () -> Unit) = TextView(this).apply {
+        text = "$glyph  ${getString(title)}"
+        textSize = 13f
+        gravity = Gravity.CENTER
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(mutedColor)
+        setOnClickListener { action() }
+    }
+
+    private fun renderContent() {
+        if (!::content.isInitialized) return
+        content.removeAllViews()
+        if (selectedTab == Tab.HOME) renderHome() else renderSettings()
+        val selectedColor = if (darkMode) Color.rgb(223, 216, 255) else accentColor
+        val idleColor = mutedColor
+        homeButton.setTextColor(if (selectedTab == Tab.HOME) selectedColor else idleColor)
+        settingsButton.setTextColor(if (selectedTab == Tab.SETTINGS) selectedColor else idleColor)
+        homeButton.background = if (selectedTab == Tab.HOME) rounded(if (darkMode) Color.rgb(62, 53, 105) else Color.rgb(231, 226, 255), dp(20)) else null
+        settingsButton.background = if (selectedTab == Tab.SETTINGS) rounded(if (darkMode) Color.rgb(62, 53, 105) else Color.rgb(231, 226, 255), dp(20)) else null
+    }
+
+    private fun renderHome() {
+        content.addView(connectionCard())
+        addGap(content, 16)
+        val tiles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tiles.addView(featureTile(
+            getString(R.string.calls),
+            if (hasPermission(Manifest.permission.READ_CALL_LOG)) getString(R.string.active) else getString(R.string.setup_needed),
+            "↗",
+            hasPermission(Manifest.permission.READ_CALL_LOG)
+        ) { selectedTab = Tab.SETTINGS; renderContent() }, LinearLayout.LayoutParams(0, dp(118), 1f))
+        tiles.addView(View(this), LinearLayout.LayoutParams(dp(12), 1))
+        tiles.addView(featureTile(
+            getString(R.string.text_messages),
+            if (isSmsReady()) getString(R.string.active) else getString(R.string.setup_needed),
+            "▤",
+            isSmsReady()
+        ) { selectedTab = Tab.SETTINGS; renderContent() }, LinearLayout.LayoutParams(0, dp(118), 1f))
+        content.addView(tiles)
+        addGap(content, 12)
+        content.addView(callAudioCard())
+        addGap(content, 14)
+        content.addView(privacyCard())
+        val recentFiles = receivedFiles().take(4)
+        if (recentFiles.isNotEmpty()) {
+            addGap(content, 14)
+            content.addView(receivedFilesCard(recentFiles))
         }
     }
 
-    private fun refreshRoleButton() {
-        val isDefault = android.provider.Telephony.Sms.getDefaultSmsPackage(this) == packageName
-        roleButton.text = if (isDefault) "SMS sync enabled" else "Enable SMS sync on this phone"
-        roleButton.isEnabled = !isDefault
+    private fun connectionCard(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(18))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(92, 66, 220), Color.rgb(126, 91, 245))
+            ).apply { cornerRadius = dp(26).toFloat() }
+        }
+        val devices = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        devices.addView(whitePill(getString(R.string.android_this_phone)))
+        val link = label("  ··· ᛒ ···  ", 14f, Color.rgb(226, 220, 255), true).apply { gravity = Gravity.CENTER }
+        devices.addView(link, LinearLayout.LayoutParams(0, dp(38), 1f))
+        devices.addView(whitePill(getString(R.string.iphone)))
+        card.addView(devices)
+        addGap(card, 18)
+
+        val heading = when {
+            securelyConnected -> getString(R.string.connected_to_iphone)
+            connectionMessage.contains("securing", ignoreCase = true) || connectionMessage.contains("connected", ignoreCase = true) && !connectionMessage.contains("disconnected", ignoreCase = true) -> getString(R.string.securing_connection)
+            identityError != null -> getString(R.string.pairing_unavailable)
+            !hasBasePermissions() -> getString(R.string.setup_required_title)
+            connectionMessage.contains("failed", ignoreCase = true) || connectionMessage.contains("unavailable", ignoreCase = true) || connectionMessage.contains("could not", ignoreCase = true) -> getString(R.string.not_connected)
+            else -> getString(R.string.ready_to_pair)
+        }
+        card.addView(label(heading, 22f, Color.WHITE, true))
+        addGap(card, 6)
+        val body = when {
+            securelyConnected -> getString(R.string.connected_description)
+            identityError != null -> getString(R.string.key_error_detail, identityError)
+            !hasBasePermissions() -> getString(R.string.permissions_needed)
+            connectionMessage.contains("failed", ignoreCase = true) || connectionMessage.contains("unavailable", ignoreCase = true) || connectionMessage.contains("could not", ignoreCase = true) || connectionMessage.contains("disconnected", ignoreCase = true) -> connectionMessage
+            else -> getString(R.string.ready_description)
+        }
+        card.addView(label(body, 14f, Color.rgb(238, 235, 255)))
+        addGap(card, 14)
+        val badgeText = when {
+            securelyConnected -> "▣  ${getString(R.string.encrypted)}"
+            hasBasePermissions() -> "ᛒ  ${getString(R.string.bluetooth_ready)}"
+            else -> getString(R.string.permissions_needed)
+        }
+        val badge = TextView(this).apply {
+            text = badgeText
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(13), dp(8), dp(13), dp(8))
+            background = rounded(Color.argb(42, 255, 255, 255), dp(20))
+        }
+        card.addView(badge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addGap(card, 14)
+        val button = Button(this).apply {
+            text = when {
+                identityError != null -> getString(R.string.retry)
+                !hasBasePermissions() -> getString(R.string.continue_setup)
+                securelyConnected -> getString(R.string.show_pairing_qr)
+                else -> getString(R.string.pair_iphone)
+            }
+            textSize = 14f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = rounded(Color.argb(45, 255, 255, 255), dp(18))
+            setOnClickListener {
+                when {
+                    identity == null -> retryIdentity()
+                    !hasBasePermissions() -> requestBasePermissions()
+                    else -> showPairingDialog()
+                }
+            }
+        }
+        card.addView(button, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        return card
+    }
+
+    private fun whitePill(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 11f
+        setTextColor(Color.WHITE)
+        gravity = Gravity.CENTER
+        setPadding(dp(10), dp(7), dp(10), dp(7))
+        background = rounded(Color.argb(35, 255, 255, 255), dp(20))
+    }
+
+    private fun featureTile(title: String, state: String, glyph: String, active: Boolean, action: () -> Unit): View {
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = rounded(surfaceColor, dp(22), lineColor)
+            setOnClickListener { action() }
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val icon = TextView(this).apply {
+            text = glyph
+            textSize = 19f
+            gravity = Gravity.CENTER
+            setTextColor(if (active) accentColor else mutedColor)
+            background = rounded(if (active) if (darkMode) Color.rgb(57, 48, 91) else Color.rgb(240, 236, 255) else if (darkMode) Color.rgb(47, 49, 59) else Color.rgb(241, 242, 246), dp(20))
+        }
+        row.addView(icon, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val dot = label("●", 10f, if (active) successColor else mutedColor, true).apply { gravity = Gravity.CENTER }
+        val statusRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        statusRow.addView(dot)
+        statusRow.addView(label("  $state", 11f, if (active) successColor else mutedColor))
+        tile.addView(row)
+        addGap(tile, 8)
+        tile.addView(label(title, 15f, textColor, true))
+        addGap(tile, 2)
+        tile.addView(statusRow)
+        return tile
+    }
+
+    private fun callAudioCard(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(surfaceColor, dp(22), lineColor)
+            setOnClickListener { checkCallAudio() }
+        }
+        val icon = TextView(this).apply {
+            text = "ᛒ"
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setTextColor(accentColor)
+            background = rounded(if (darkMode) Color.rgb(57, 48, 91) else Color.rgb(240, 236, 255), dp(24))
+        }
+        card.addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+        labels.addView(label(getString(R.string.call_audio), 15f, textColor, true))
+        val summary = uiPreferences.getString("audioSummary", getString(R.string.tap_to_check_audio)) ?: getString(R.string.tap_to_check_audio)
+        labels.addView(label(summary, 12f, mutedColor))
+        card.addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(label("›", 24f, mutedColor))
+        return card
+    }
+
+    private fun privacyCard(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(if (darkMode) Color.rgb(25, 30, 39) else Color.rgb(239, 244, 250), dp(20))
+        }
+        card.addView(label("▣", 20f, accentColor, true))
+        val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+        copy.addView(label(getString(R.string.direct_encrypted), 14f, textColor, true))
+        copy.addView(label(getString(R.string.privacy_summary), 12f, mutedColor))
+        card.addView(copy)
+        return card
+    }
+
+    private fun receivedFilesCard(files: List<java.io.File>): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(15), dp(16), dp(12))
+            background = rounded(surfaceColor, dp(22), lineColor)
+        }
+        card.addView(label(getString(R.string.received_files), 15f, textColor, true))
+        addGap(card, 8)
+        files.forEachIndexed { index, file ->
+            card.addView(label("▣  ${file.name}  ·  ${getString(R.string.file_kb, (file.length() / 1024).coerceAtLeast(1))}", 12f, mutedColor))
+            if (index != files.lastIndex) addGap(card, 5)
+        }
+        return card
+    }
+
+    private fun renderSettings() {
+        content.addView(label(getString(R.string.settings), 24f, textColor, true))
+        addGap(content, 14)
+        val permissions = sectionCard(getString(R.string.permissions_title), getString(R.string.permissions_body))
+        val permissionState = if (hasBasePermissions()) getString(R.string.all_permissions_granted) else getString(R.string.permissions_needed)
+        permissions.addView(label(permissionState, 13f, if (hasBasePermissions()) successColor else accentColor, true))
+        addGap(permissions, 10)
+        permissions.addView(actionButton(
+            if (hasBasePermissions()) getString(R.string.review_permissions) else getString(R.string.continue_setup),
+            primary = true
+        ) {
+            if (hasBasePermissions()) {
+                startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = android.net.Uri.parse("package:$packageName")
+                })
+            } else {
+                requestBasePermissions()
+            }
+        })
+        content.addView(permissions)
+        addGap(content, 12)
+
+        val calls = sectionCard(getString(R.string.call_controls_title), getString(R.string.call_controls_body))
+        val callAccess = hasCallControlPermissions()
+        calls.addView(label(
+            if (callAccess) getString(R.string.call_controls_enabled) else getString(R.string.call_controls_optional),
+            13f,
+            if (callAccess) successColor else mutedColor,
+            true
+        ))
+        addGap(calls, 10)
+        calls.addView(actionButton(
+            if (callAccess) getString(R.string.call_controls_enabled) else getString(R.string.enable_call_controls),
+            primary = !callAccess
+        ) { requestCallControlPermissions() })
+        calls.getChildAt(calls.childCount - 1).isEnabled = !callAccess
+        content.addView(calls)
+        addGap(content, 12)
+
+        val sms = sectionCard(getString(R.string.sms_setup_title), getString(R.string.sms_setup_body))
+        smsRoleButton = actionButton(
+            if (isSmsReady()) getString(R.string.sms_enabled) else getString(R.string.enable_sms),
+            primary = !isSmsReady()
+        ) { requestSmsRole() }
+        smsRoleButton.isEnabled = !isSmsReady()
+        sms.addView(smsRoleButton)
+        content.addView(sms)
+        addGap(content, 12)
+
+        val pairing = sectionCard(getString(R.string.pairing_and_device), getString(R.string.pairing_settings_body))
+        pairing.addView(actionButton(getString(R.string.show_pairing_qr)) { showPairingDialog() })
+        addGap(pairing, 8)
+        pairing.addView(actionButton(getString(R.string.create_new_pairing_code)) { confirmNewPairingCode() })
+        content.addView(pairing)
+        addGap(content, 12)
+
+        val received = receivedFiles()
+        val filesCard = sectionCard(getString(R.string.received_files), if (received.isEmpty()) getString(R.string.no_received_files) else getString(R.string.received_files_saved_here))
+        if (received.isNotEmpty()) {
+            received.take(20).forEach { file ->
+                filesCard.addView(label("▣  ${file.name}  ·  ${getString(R.string.file_kb, (file.length() / 1024).coerceAtLeast(1))}", 13f, textColor))
+                addGap(filesCard, 7)
+            }
+        }
+        content.addView(filesCard)
+        addGap(content, 12)
+
+        val about = sectionCard(getString(R.string.about_bridge), getString(R.string.about_bridge_body))
+        about.addView(actionButton(getString(R.string.help)) { showHelp() })
+        content.addView(about)
+    }
+
+    private fun sectionCard(title: String, body: String): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = rounded(surfaceColor, dp(22), lineColor)
+        }
+        card.addView(label(title, 15f, textColor, true))
+        addGap(card, 5)
+        card.addView(label(body, 12f, mutedColor))
+        addGap(card, 12)
+        return card
+    }
+
+    private fun checkCallAudio() {
+        val service = BridgeService.current
+        if (service == null) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.call_audio)
+                .setMessage(R.string.audio_check_needs_bridge)
+                .setPositiveButton(R.string.ok, null)
+                .show()
+            return
+        }
+        Toast.makeText(this, R.string.checking_audio, Toast.LENGTH_SHORT).show()
+        service.bridge.checkCallAudio { summary ->
+            runOnUiThread {
+                uiPreferences.edit().putString("audioSummary", summary).apply()
+                renderContent()
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.call_audio)
+                    .setMessage(summary)
+                    .setPositiveButton(R.string.ok, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun showPairingDialog() {
+        val current = identity
+        if (current == null) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.pairing_unavailable)
+                .setMessage(getString(R.string.key_error_detail, identityError ?: getString(R.string.unknown_error)))
+                .setPositiveButton(R.string.retry) { _, _ -> retryIdentity() }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+            return
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        panel.addView(label(getString(R.string.pairing_dialog_body), 13f, mutedColor).apply { gravity = Gravity.CENTER })
+        addGap(panel, 10)
+        val qrView = ImageView(this).apply {
+            contentDescription = getString(R.string.secure_pairing_qr)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = rounded(Color.WHITE, dp(18))
+            setImageBitmap(createQr(current.qrText(), 640))
+        }
+        panel.addView(qrView, LinearLayout.LayoutParams(dp(240), dp(240)))
+        addGap(panel, 10)
+        val pairingId = label(getString(R.string.pairing_id, current.pairingId.uppercase()), 12f, mutedColor).apply {
+            gravity = Gravity.CENTER
+            setTextIsSelectable(true)
+            setOnLongClickListener {
+                copyToClipboard("pairing-id", current.pairingId)
+                Toast.makeText(this@MainActivity, R.string.pairing_id_copied, Toast.LENGTH_SHORT).show()
+                true
+            }
+        }
+        panel.addView(pairingId)
+        addGap(panel, 8)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.pair_your_iphone)
+            .setView(panel)
+            .setPositiveButton(R.string.copy_pairing_link, null)
+            .setNegativeButton(R.string.done, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                copyToClipboard("pairing-link", current.qrText())
+                Toast.makeText(this, R.string.pairing_link_copied, Toast.LENGTH_LONG).show()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmNewPairingCode() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.new_pairing_code_title)
+            .setMessage(R.string.new_pairing_code_body)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.create_new_pairing_code) { _, _ ->
+                try {
+                    identity = BridgeProtocol.loadOrCreateIdentity(this, replace = true)
+                    identityError = null
+                    stopService(Intent(this, BridgeService::class.java))
+                    startBridgeService()
+                    renderContent()
+                    showPairingDialog()
+                } catch (error: Exception) {
+                    identityError = error.localizedMessage ?: error.javaClass.simpleName
+                    renderContent()
+                    Toast.makeText(this, R.string.pairing_key_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
+    }
+
+    private fun retryIdentity() {
+        try {
+            identity = BridgeProtocol.loadOrCreateIdentity(this)
+            identityError = null
+            if (hasBasePermissions()) startBridgeService()
+            renderContent()
+        } catch (error: Exception) {
+            identityError = error.localizedMessage ?: error.javaClass.simpleName
+            renderContent()
+        }
+    }
+
+    private fun showHelp() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.help_title)
+            .setMessage(R.string.help_body)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
+    private fun requestBasePermissions() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.permissions_dialog_title)
+            .setMessage(R.string.permissions_dialog_body)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.continue_button) { _, _ -> requestPermissions(requiredBasePermissions(), permissionsRequest) }
+            .show()
     }
 
     private fun requestSmsRole() {
         val manager = getSystemService(RoleManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && manager.isRoleAvailable(RoleManager.ROLE_SMS)) {
-            startActivityForResult(manager.createRequestRoleIntent(RoleManager.ROLE_SMS), smsRoleRequest)
+            AlertDialog.Builder(this)
+                .setTitle(R.string.sms_role_dialog_title)
+                .setMessage(R.string.sms_role_dialog_body)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.continue_button) { _, _ ->
+                    startActivityForResult(manager.createRequestRoleIntent(RoleManager.ROLE_SMS), smsRoleRequest)
+                }
+                .show()
         } else {
-            Toast.makeText(this, "SMS roles are not available on this Android version", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.sms_role_unavailable, Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun hasBasePermissions(): Boolean = requiredBasePermissions().all {
-        checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+    private fun requestCallControlPermissions() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.call_controls_dialog_title)
+            .setMessage(R.string.call_controls_dialog_body)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.continue_button) { _, _ -> requestPermissions(callControlPermissions(), permissionsRequest) }
+            .show()
     }
+
+    private fun callControlPermissions(): Array<String> = arrayOf(
+        Manifest.permission.CALL_PHONE,
+        Manifest.permission.ANSWER_PHONE_CALLS,
+        Manifest.permission.RECORD_AUDIO
+    )
 
     private fun requiredBasePermissions(): Array<String> {
         val values = mutableListOf(
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.READ_CALL_LOG,
-            Manifest.permission.READ_PHONE_STATE,
-            Manifest.permission.CALL_PHONE,
-            Manifest.permission.ANSWER_PHONE_CALLS,
-            Manifest.permission.RECORD_AUDIO
+            Manifest.permission.READ_PHONE_STATE
         )
         if (Build.VERSION.SDK_INT >= 31) {
             values.add(Manifest.permission.BLUETOOTH_SCAN)
             values.add(Manifest.permission.BLUETOOTH_CONNECT)
             values.add(Manifest.permission.BLUETOOTH_ADVERTISE)
         }
-        if (Build.VERSION.SDK_INT >= 33) values.add(Manifest.permission.POST_NOTIFICATIONS)
         return values.toTypedArray()
     }
 
-    private fun requestBasePermissions() {
-        requestPermissions(requiredBasePermissions(), permissionsRequest)
-    }
+    private fun hasBasePermissions(): Boolean = requiredBasePermissions().all(::hasPermission)
 
-    private fun requestSmsPermissions() {
-        val values = arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS)
-        requestPermissions(values, permissionsRequest)
+    private fun hasCallControlPermissions(): Boolean = callControlPermissions().all(::hasPermission)
+
+    private fun hasPermission(permission: String): Boolean = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun isSmsReady(): Boolean =
+        android.provider.Telephony.Sms.getDefaultSmsPackage(this) == packageName &&
+            hasPermission(Manifest.permission.READ_SMS) && hasPermission(Manifest.permission.SEND_SMS)
+
+    private fun refreshRoleButton() {
+        if (::smsRoleButton.isInitialized) {
+            smsRoleButton.text = if (isSmsReady()) getString(R.string.sms_enabled) else getString(R.string.enable_sms)
+            smsRoleButton.isEnabled = !isSmsReady()
+        }
     }
 
     private fun startBridgeService() {
-        if (!hasBasePermissions()) return
+        if (!hasBasePermissions() || identity == null) return
         val intent = Intent(this, BridgeService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+    }
+
+    private fun receivedFiles(): List<java.io.File> {
+        val dir = getExternalFilesDir("Received") ?: filesDir
+        return dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
+    }
+
+    private fun copyToClipboard(label: String, value: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
+    }
+
+    private fun createQr(value: String, size: Int): Bitmap? = try {
+        val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, size, size)
+        val pixels = IntArray(matrix.width * matrix.height)
+        for (y in 0 until matrix.height) for (x in 0 until matrix.width) {
+            pixels[y * matrix.width + x] = if (matrix[x, y]) Color.BLACK else Color.WHITE
+        }
+        Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.RGB_565)
+    } catch (_: Exception) {
+        null
     }
 
     @Deprecated("Deprecated in Android; retained for system role result compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == smsRoleRequest) {
+            if (isSmsReady()) requestPermissions(
+                arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS),
+                permissionsRequest
+            )
             refreshRoleButton()
-            if (android.provider.Telephony.Sms.getDefaultSmsPackage(this) == packageName) requestSmsPermissions()
+            renderContent()
         }
     }
 
@@ -262,12 +746,50 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == permissionsRequest) {
-            if (hasBasePermissions()) startBridgeService()
-            else statusText.text = "Bluetooth and phone permissions are needed for the bridge."
+            if (hasBasePermissions()) {
+                startBridgeService()
+                connectionMessage = getString(R.string.starting_bridge)
+            } else {
+                connectionMessage = getString(R.string.permissions_not_granted)
+            }
             refreshRoleButton()
+            renderContent()
         }
     }
 
-    private fun matchWrap() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    private fun addDivider(parent: LinearLayout) {
+        parent.addView(View(this).apply { setBackgroundColor(lineColor) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+    }
+
+    private fun addGap(parent: LinearLayout, height: Int) {
+        parent.addView(View(this), LinearLayout.LayoutParams(1, dp(height)))
+    }
+
+    private fun label(text: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        this.text = text
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+        setTextColor(color)
+        if (bold) setTypeface(null, Typeface.BOLD)
+        gravity = Gravity.START
+        includeFontPadding = true
+    }
+
+    private fun actionButton(text: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
+        this.text = text
+        textSize = 13f
+        isAllCaps = false
+        setTextColor(if (primary) Color.WHITE else accentColor)
+        background = rounded(if (primary) accentColor else if (darkMode) Color.rgb(47, 43, 67) else Color.rgb(241, 238, 255), dp(16))
+        minimumHeight = dp(44)
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        setOnClickListener { action() }
+    }
+
+    private fun rounded(color: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = radius.toFloat()
+        if (stroke != null) setStroke(dp(1), stroke)
+    }
+
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 }
