@@ -78,6 +78,8 @@ enum G711 {
 final class CallAudioEngine: ObservableObject {
     @Published private(set) var isActive = false
     @Published private(set) var isCapturing = false
+    /// True while the relayed call audio is routed to the iPhone loudspeaker instead of the earpiece.
+    @Published private(set) var isUsingSpeaker = false
 
     /// Called with one encoded 20 ms frame of the iPhone microphone.
     var onUplinkFrame: ((Data) -> Void)?
@@ -206,9 +208,24 @@ final class CallAudioEngine: ObservableObject {
             try? session.overrideOutputAudioPort(.none)
         } else {
             try? session.setCategory(.playback, mode: .spokenAudio)
+            try? session.overrideOutputAudioPort(.none)
         }
+        isUsingSpeaker = false
         try? session.setPreferredIOBufferDuration(0.02)
         try? session.setActive(true)
+    }
+
+    /// Switches the relayed call between the iPhone earpiece and loudspeaker.
+    func toggleSpeaker() {
+        guard isActive else { return }
+        let session = AVAudioSession.sharedInstance()
+        let toSpeaker = !isUsingSpeaker
+        try? session.overrideOutputAudioPort(toSpeaker ? .speaker : .none)
+        isUsingSpeaker = toSpeaker
+    }
+
+    func updateSpeakerState() {
+        isUsingSpeaker = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
     }
 
     /// Audio route changes and interruptions during a call should not end the relayed audio.
@@ -216,9 +233,14 @@ final class CallAudioEngine: ObservableObject {
         guard isActive else { return }
         if engine.isRunning { return }
         let wantsMicrophone = isCapturing
+        let wantsSpeaker = isUsingSpeaker
         teardown()
         isActive = false
         startEngine(captureMicrophone: wantsMicrophone, configureSession: !sessionOwnedByCallKit)
+        if wantsSpeaker, isActive {
+            try? AVAudioSession.sharedInstance().overrideOutputAudioPort(.speaker)
+            isUsingSpeaker = true
+        }
     }
 
     private func installTap() {

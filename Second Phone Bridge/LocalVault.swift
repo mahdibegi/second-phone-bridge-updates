@@ -26,6 +26,43 @@ enum LocalVault {
         UserDefaults.standard.removeObject(forKey: "bridge.vault.\(account)")
     }
 
+    /// Encrypted blobs (contact photos) kept as files in Application Support instead of UserDefaults.
+    static func saveAttachment(_ data: Data, name: String) {
+        guard let key = loadOrCreateKey(),
+              let sealed = try? AES.GCM.seal(data, using: SymmetricKey(data: key)),
+              let combined = sealed.combined,
+              let directory = attachmentsDirectory() else { return }
+        try? combined.write(to: directory.appendingPathComponent(fileName(for: name)), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static func loadAttachment(name: String) -> Data? {
+        guard let directory = attachmentsDirectory(),
+              let combined = try? Data(contentsOf: directory.appendingPathComponent(fileName(for: name))),
+              let key = loadOrCreateKey(),
+              let box = try? AES.GCM.SealedBox(combined: combined),
+              let clear = try? AES.GCM.open(box, using: SymmetricKey(data: key)) else { return nil }
+        return clear
+    }
+
+    static func deleteAttachments() {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        try? FileManager.default.removeItem(at: base.appendingPathComponent("VaultAttachments", isDirectory: true))
+    }
+
+    private static func attachmentsDirectory() -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        let directory = base.appendingPathComponent("VaultAttachments", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        return directory
+    }
+
+    private static func fileName(for name: String) -> String {
+        let digest = SHA256.hash(data: Data(name.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     private static func loadOrCreateKey() -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
