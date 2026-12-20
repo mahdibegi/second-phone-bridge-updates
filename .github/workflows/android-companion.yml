@@ -34,8 +34,8 @@ jobs:
       - name: Create signing key
         run: bash ./scripts/make-release-keystore.sh
 
-      - name: Build companion APK
-        run: bash ./gradlew --no-daemon :app:assembleRelease :app:assembleDebug
+      - name: Build companion APK and bundle
+        run: bash ./gradlew --no-daemon :app:assembleRelease :app:assembleDebug :app:bundleRelease
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -44,4 +44,5 @@ jobs:
           path: |
             android-companion/app/build/outputs/apk/release/app-release.apk
             android-companion/app/build/outputs/apk/debug/app-debug.apk
+            android-companion/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error

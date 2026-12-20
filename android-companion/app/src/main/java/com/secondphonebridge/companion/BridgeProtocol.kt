@@ -269,6 +269,18 @@ internal object BridgeProtocol {
         .put("calls", callsJson(context))
         .put("sims", simsJson(context))
 
+    /// The stored contact photo (thumbnail) as JPEG/PNG bytes, or null when the contact has none.
+    fun contactPhoto(context: Context, contactId: String): ByteArray? {
+        val uri = android.net.Uri.withAppendedPath(android.provider.ContactsContract.Contacts.CONTENT_URI, contactId)
+        return try {
+            android.provider.ContactsContract.Contacts.openContactPhotoInputStream(context.contentResolver, uri, false)?.use { stream ->
+                stream.readBytes()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun normalizeNumber(value: String): String = value.filter { it.isDigit() }
 
     // G.711 µ-law, matching the iPhone's decoder: 8 kHz mono, 8 bits per sample.

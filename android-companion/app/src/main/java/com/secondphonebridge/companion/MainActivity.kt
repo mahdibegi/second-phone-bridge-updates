@@ -25,6 +25,7 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var qrImage: ImageView
     private lateinit var roleButton: Button
+    private lateinit var filesText: TextView
     private val smsRoleRequest = 108
     private val permissionsRequest = 109
 
@@ -124,7 +125,34 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(255, 243, 224))
         }
         root.addView(limitation, matchWrap())
+
+        val filesTitle = TextView(this).apply {
+            text = "Received files"
+            textSize = 17f
+            setTextColor(Color.rgb(25, 38, 56))
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(0, dp(20), 0, dp(6))
+        }
+        root.addView(filesTitle, matchWrap())
+
+        filesText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.rgb(93, 106, 123))
+            setPadding(0, 0, 0, dp(8))
+        }
+        root.addView(filesText, matchWrap())
         setContentView(scroll)
+    }
+
+    private fun refreshReceivedFiles() {
+        val dir = getExternalFilesDir("Received") ?: filesDir
+        val files = dir.listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
+        filesText.text = if (files.isEmpty()) "No files received yet" else files.joinToString("\n") { "${it.name}  (${it.length() / 1024 + 1} KB)" }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::filesText.isInitialized) refreshReceivedFiles()
     }
 
     private fun renderQr(value: String) {

@@ -231,11 +231,15 @@ class BridgePeripheral(private val service: BridgeService) {
         }
     }
 
-    fun completeSms(phone: String, text: String, success: Boolean, error: String? = null) {
+    fun completeSms(phone: String, text: String, success: Boolean, error: String? = null, messageID: String? = null) {
         if (success) {
-            sendSecure(JSONObject().put("type", "sms.sent").put("phone", phone).put("text", text))
+            val packet = JSONObject().put("type", "sms.sent").put("phone", phone).put("text", text)
+            if (!messageID.isNullOrBlank()) packet.put("messageID", messageID)
+            sendSecure(packet)
         } else {
-            sendSecure(JSONObject().put("type", "error").put("detail", error ?: "SMS sending failed"))
+            val packet = JSONObject().put("type", "error").put("detail", error ?: "SMS sending failed")
+            if (!messageID.isNullOrBlank()) packet.put("messageID", messageID)
+            sendSecure(packet)
         }
     }
 
@@ -368,7 +372,11 @@ class BridgePeripheral(private val service: BridgeService) {
             return
         }
         when (decrypted.optString("type")) {
-            "sync.request" -> sendSecure(BridgeProtocol.syncPacket(context))
+            "sync.request" -> {
+                val sync = BridgeProtocol.syncPacket(context)
+                sendSecure(sync)
+                sendContactPhotos(sync)
+            }
             "sms.send" -> sendSms(decrypted)
             "call.request" -> placeCall(decrypted)
             "call.answer" -> {
@@ -381,22 +389,127 @@ class BridgePeripheral(private val service: BridgeService) {
             }
             "call.audio.uplink" -> callAudio.playUplink(decrypted.optString("audio"))
             "call.audio_feedback" -> service.updateStatus("Call audio feedback received")
+            "file.start" -> startIncomingFile(decrypted)
+            "file.chunk" -> handleFileChunk(decrypted)
+            "file.cancel" -> cancelIncomingFile(decrypted.optString("fileID"))
+        }
+    }
+
+    private fun startIncomingFile(packet: JSONObject) {
+        val id = packet.optString("fileID")
+        if (id.isBlank()) return
+        val receiver = FileReceiver()
+        receiver.name = packet.optString("fileName").takeIf { it.isNotBlank() } ?: "file"
+        receiver.mime = packet.optString("fileMime")
+        receiver.size = packet.optInt("fileSize", 0)
+        receiver.chunkCount = packet.optInt("fileChunkCount", 0)
+        incomingFiles[id] = receiver
+        service.updateStatus("Receiving ${receiver.name}…")
+    }
+
+    private fun handleFileChunk(packet: JSONObject) {
+        val id = packet.optString("fileID")
+        val index = packet.optInt("fileIndex", -1)
+        val chunkBase64 = packet.optString("fileChunk")
+        if (id.isBlank() || index < 0 || chunkBase64.isBlank()) return
+        val bytes = try { Base64.decode(chunkBase64, Base64.NO_WRAP) } catch (_: Exception) { null }
+        if (bytes == null) {
+            sendSecure(JSONObject().put("type", "file.error").put("fileID", id).put("detail", "Corrupted chunk"))
+            incomingFiles.remove(id)
+            return
+        }
+        val receiver = incomingFiles[id] ?: run {
+            sendSecure(JSONObject().put("type", "file.error").put("fileID", id).put("detail", "Transfer was not started"))
+            return
+        }
+        if (!receiver.append(index, bytes)) {
+            sendSecure(JSONObject().put("type", "file.error").put("fileID", id).put("detail", "File too large"))
+            incomingFiles.remove(id)
+            return
+        }
+        sendSecure(JSONObject().put("type", "file.ack").put("fileID", id).put("fileIndex", index))
+        if (receiver.isComplete()) {
+            val saved = receiver.save(context)
+            incomingFiles.remove(id)
+            sendSecure(JSONObject().put("type", "file.received").put("fileID", id).put("fileName", saved))
+            service.updateStatus("File saved: $saved")
+        }
+    }
+
+    private fun cancelIncomingFile(id: String) {
+        incomingFiles.remove(id)
+    }
+
+    private val incomingFiles = mutableMapOf<String, FileReceiver>()
+
+    private class FileReceiver {
+        var name: String? = null
+        var mime: String? = null
+        var size: Int = 0
+        var chunkCount: Int = 0
+        private val chunks = mutableMapOf<Int, ByteArray>()
+        private var total = 0
+
+        fun append(index: Int, data: ByteArray): Boolean {
+            if (chunks.containsKey(index)) return true
+            total += data.size
+            if (total > 12 * 1024 * 1024) return false
+            chunks[index] = data
+            return true
+        }
+
+        fun isComplete(): Boolean = chunkCount > 0 && chunks.size == chunkCount
+
+        fun save(context: Context): String {
+            val dir = context.getExternalFilesDir("Received") ?: context.filesDir
+            if (!dir.exists()) dir.mkdirs()
+            val safeName = (name ?: "file").replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            val file = java.io.File(dir, safeName)
+            java.io.FileOutputStream(file).use { out ->
+                for (i in 0 until chunkCount) {
+                    out.write(chunks[i] ?: ByteArray(0))
+                }
+            }
+            return file.name
+        }
+    }
+
+    /// Sends each contact's photo right after the sync result, one small packet per contact.
+    private fun sendContactPhotos(sync: JSONObject) {
+        val contacts = sync.optJSONArray("contacts") ?: return
+        var sent = 0
+        for (i in 0 until contacts.length()) {
+            if (sent >= 100) break
+            val contact = contacts.optJSONObject(i) ?: continue
+            val phone = contact.optString("phone").takeIf { it.isNotBlank() } ?: continue
+            val id = contact.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val bytes = BridgeProtocol.contactPhoto(context, id) ?: continue
+            if (bytes.isEmpty() || bytes.size > 400_000) continue
+            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            sendSecure(JSONObject().put("type", "contact.photo").put("phone", phone).put("photo", encoded))
+            sent++
         }
     }
 
     private fun sendSms(packet: JSONObject) {
         val phone = packet.optString("phone")
         val text = packet.optString("text")
+        val messageID = packet.optString("messageID")
+        fun fail(detail: String) {
+            val response = JSONObject().put("type", "error").put("detail", detail)
+            if (messageID.isNotBlank()) response.put("messageID", messageID)
+            sendSecure(response)
+        }
         if (phone.isBlank() || text.isBlank()) {
-            sendSecure(JSONObject().put("type", "error").put("detail", "Message text or recipient is missing"))
+            fail("Message text or recipient is missing")
             return
         }
         if (android.provider.Telephony.Sms.getDefaultSmsPackage(context) != context.packageName) {
-            sendSecure(JSONObject().put("type", "error").put("detail", "Set Second Phone Bridge as the default SMS app on Android to send and sync SMS"))
+            fail("Set Second Phone Bridge as the default SMS app on Android to send and sync SMS")
             return
         }
         if (context.checkSelfPermission(android.Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
-            sendSecure(JSONObject().put("type", "error").put("detail", "SMS permission is not granted on Android"))
+            fail("SMS permission is not granted on Android")
             return
         }
         try {
@@ -407,6 +520,7 @@ class BridgePeripheral(private val service: BridgeService) {
                 .setAction(SmsSentReceiver.ACTION_SENT)
                 .putExtra("phone", phone)
                 .putExtra("text", text)
+            if (messageID.isNotBlank()) callbackIntent.putExtra("messageID", messageID)
             val callback = PendingIntent.getBroadcast(
                 context,
                 (System.nanoTime() and 0x7fffffff).toInt(),
@@ -415,7 +529,7 @@ class BridgePeripheral(private val service: BridgeService) {
             )
             manager.sendTextMessage(phone, null, text, callback, null)
         } catch (error: Exception) {
-            sendSecure(JSONObject().put("type", "error").put("detail", error.localizedMessage ?: "Could not send SMS"))
+            fail(error.localizedMessage ?: "Could not send SMS")
         }
     }
 

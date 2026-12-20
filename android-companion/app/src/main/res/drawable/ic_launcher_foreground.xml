@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Two linked phones: the iPhone and this Android phone. -->
+    <path
+        android:fillColor="#EAF2FF"
+        android:pathData="M32,24 h12 a5,5 0 0 1 5,5 v50 a5,5 0 0 1 -5,5 h-12 a5,5 0 0 1 -5,-5 v-50 a5,5 0 0 1 5,-5 z" />
+    <path
+        android:fillColor="#6FA8FF"
+        android:pathData="M64,24 h12 a5,5 0 0 1 5,5 v50 a5,5 0 0 1 -5,5 h-12 a5,5 0 0 1 -5,-5 v-50 a5,5 0 0 1 5,-5 z" />
+    <path
+        android:fillColor="#0E1B2E"
+        android:pathData="M36,33 h4 a1.5,1.5 0 0 1 0,3 h-4 a1.5,1.5 0 0 1 0,-3 z" />
+    <path
+        android:fillColor="#0E1B2E"
+        android:pathData="M68,33 h4 a1.5,1.5 0 0 1 0,3 h-4 a1.5,1.5 0 0 1 0,-3 z" />
+    <path
+        android:fillColor="#8FE3C0"
+        android:pathData="M49,52 h10 a2,2 0 0 1 0,4 h-10 a2,2 0 0 1 0,-4 z" />
+</vector>

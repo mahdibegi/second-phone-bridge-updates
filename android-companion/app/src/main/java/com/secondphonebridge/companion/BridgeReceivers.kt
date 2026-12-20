@@ -56,6 +56,7 @@ class SmsSentReceiver : BroadcastReceiver() {
         if (intent.action != ACTION_SENT) return
         val phone = intent.getStringExtra("phone") ?: return
         val text = intent.getStringExtra("text") ?: return
+        val messageID = intent.getStringExtra("messageID")
         val success = resultCode == Activity.RESULT_OK
         val error = when (resultCode) {
             SmsManager.RESULT_ERROR_GENERIC_FAILURE -> "The carrier could not send the SMS"
@@ -64,7 +65,7 @@ class SmsSentReceiver : BroadcastReceiver() {
             SmsManager.RESULT_ERROR_NULL_PDU -> "The carrier rejected the SMS content"
             else -> "SMS sending failed"
         }
-        BridgeService.current?.bridge?.completeSms(phone, text, success, error)
+        BridgeService.current?.bridge?.completeSms(phone, text, success, error, messageID)
     }
 
     companion object {
