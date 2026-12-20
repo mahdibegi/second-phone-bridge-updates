@@ -102,7 +102,7 @@ class MainActivity : Activity() {
         }
         code.setOnLongClickListener {
             copyToClipboard("pairing-id", identity.pairingId)
-            Toast.makeText(this, "Pairing ID copied — paste it on the iPhone", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@MainActivity, "Pairing ID copied — paste it on the iPhone", Toast.LENGTH_SHORT).show()
             true
         }
         root.addView(code, matchWrap())
@@ -111,7 +111,7 @@ class MainActivity : Activity() {
             text = "Copy pairing link"
             setOnClickListener {
                 copyToClipboard("pairing-link", identity.qrText())
-                Toast.makeText(this, "Pairing link copied — paste it on the iPhone", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, "Pairing link copied — paste it on the iPhone", Toast.LENGTH_LONG).show()
             }
         }
         root.addView(shareCodeButton, matchWrap())
