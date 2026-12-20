@@ -31,7 +31,16 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        identity = BridgeProtocol.loadOrCreateIdentity(this)
+        identity = try {
+            BridgeProtocol.loadOrCreateIdentity(this)
+        } catch (error: Exception) {
+            val fallback = android.widget.TextView(this).apply {
+                text = "This phone could not create the pairing key: ${error.localizedMessage ?: "unknown error"}"
+                setPadding(dp(24), dp(48), dp(24), dp(24))
+            }
+            setContentView(fallback)
+            return
+        }
         buildScreen()
         refreshRoleButton()
         if (!hasBasePermissions()) requestBasePermissions() else startBridgeService()

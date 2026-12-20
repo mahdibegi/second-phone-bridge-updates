@@ -8,7 +8,7 @@ import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
-import java.security.spec.NamedParameterSpec
+import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.UUID
@@ -32,11 +32,11 @@ internal object BridgeProtocol {
 
     data class Identity(val pairingId: String, val displayName: String, val keyPair: KeyPair) {
         val publicKeyBase64: String
-            get() = Base64.encodeToString(keyPair.public.encoded.takeLast(32).toByteArray(), Base64.NO_WRAP)
+            get() = Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP)
 
         fun qrText(): String {
             val json = JSONObject()
-                .put("version", 1)
+                .put("version", 2)
                 .put("pairingID", pairingId)
                 .put("displayName", displayName)
                 .put("publicKey", publicKeyBase64)
@@ -46,6 +46,10 @@ internal object BridgeProtocol {
         }
     }
 
+    /**
+     * P-256 ECDH rather than X25519: Android only learned X25519 in version 13, and the companion
+     * has to install and start on Android 10 and newer. iOS uses the matching CryptoKit curve.
+     */
     fun loadOrCreateIdentity(context: Context, replace: Boolean = false): Identity {
         val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         if (!replace) {
@@ -54,22 +58,21 @@ internal object BridgeProtocol {
             val publicBytes = prefs.getString("publicKey", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
             if (id != null && encryptedPrivate != null && publicBytes != null && encryptedPrivate.size > 12) {
                 try {
-                    val keyFactory = KeyFactory.getInstance("X25519")
+                    val keyFactory = KeyFactory.getInstance("EC")
                     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                     cipher.init(Cipher.DECRYPT_MODE, pairingStorageKey(), GCMParameterSpec(128, encryptedPrivate.copyOfRange(0, 12)))
                     val privateBytes = cipher.doFinal(encryptedPrivate.copyOfRange(12, encryptedPrivate.size))
                     val privateKey = keyFactory.generatePrivate(PKCS8EncodedKeySpec(privateBytes))
-                    val publicKey = keyFactory.generatePublic(X509EncodedKeySpec(x25519Prefix + publicBytes))
+                    val publicKey = keyFactory.generatePublic(X509EncodedKeySpec(publicBytes))
                     return Identity(id, "Android phone", KeyPair(publicKey, privateKey))
                 } catch (_: Exception) { }
             }
         }
-        val generator = KeyPairGenerator.getInstance("X25519")
-        generator.initialize(NamedParameterSpec("X25519"))
+        val generator = KeyPairGenerator.getInstance("EC")
+        generator.initialize(ECGenParameterSpec("secp256r1"))
         val keyPair = generator.generateKeyPair()
         val id = ByteArray(8).also { java.security.SecureRandom().nextBytes(it) }
             .joinToString("") { "%02x".format(it) }
-        val rawPublic = keyPair.public.encoded.takeLast(32).toByteArray()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, pairingStorageKey())
         val encryptedPrivate = cipher.iv + cipher.doFinal(keyPair.private.encoded)
@@ -77,12 +80,11 @@ internal object BridgeProtocol {
             .putString("pairingId", id)
             .putString("encryptedPrivateKey", Base64.encodeToString(encryptedPrivate, Base64.NO_WRAP))
             .remove("privateKey")
-            .putString("publicKey", Base64.encodeToString(rawPublic, Base64.NO_WRAP))
+            .putString("publicKey", Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP))
+            .remove("keyScheme")
             .apply()
         return Identity(id, "Android phone", keyPair)
     }
-
-    private val x25519Prefix = byteArrayOf(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00)
 
     private fun pairingStorageKey(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -100,10 +102,10 @@ internal object BridgeProtocol {
         return generator.generateKey()
     }
 
-    fun deriveSessionKey(identity: Identity, remoteRawPublic: ByteArray): ByteArray {
-        val remotePublic = KeyFactory.getInstance("X25519")
-            .generatePublic(X509EncodedKeySpec(x25519Prefix + remoteRawPublic))
-        val agreement = KeyAgreement.getInstance("X25519")
+    fun deriveSessionKey(identity: Identity, remotePublicDer: ByteArray): ByteArray {
+        val remotePublic = KeyFactory.getInstance("EC")
+            .generatePublic(X509EncodedKeySpec(remotePublicDer))
+        val agreement = KeyAgreement.getInstance("ECDH")
         agreement.init(identity.keyPair.private)
         agreement.doPhase(remotePublic, true)
         val sharedSecret = agreement.generateSecret()

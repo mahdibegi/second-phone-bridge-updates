@@ -11,6 +11,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     @Published private(set) var isConnected = false
     @Published private(set) var isSearching = false
+    @Published private(set) var isNearby = false
     @Published private(set) var connectionState = "Not connected"
 
     var onPacket: ((BridgePacket) -> Void)?
@@ -23,13 +24,14 @@ final class BluetoothBridge: NSObject, ObservableObject {
     private var receiveCharacteristic: CBCharacteristic?
     private var sendCharacteristic: CBCharacteristic?
     private var pairing: PairingPayload?
-    private var privateKey: Curve25519.KeyAgreement.PrivateKey?
+    private var privateKey: P256.KeyAgreement.PrivateKey?
     private var sessionKey: SymmetricKey?
     private var incomingBuffer = Data()
     private var outgoingChunks: [Data] = []
     private var audioChunks: [Data] = []
     private var isWriting = false
     private var hasConnectedBefore = false
+    private var nearbyTimeout: DispatchWorkItem?
     private let maxFrameSize = 1_000_000
     private let maxAudioChunks = 40
 
@@ -40,7 +42,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     func beginPairing(_ payload: PairingPayload) {
         do {
-            let localKey = Curve25519.KeyAgreement.PrivateKey()
+            let localKey = P256.KeyAgreement.PrivateKey()
             try KeychainStore.save(localKey.rawRepresentation, account: "bridge.local.private")
             UserDefaults.standard.set(try JSONEncoder().encode(payload), forKey: "bridge.pairing")
             configureSession(payload: payload, privateKey: localKey)
@@ -54,15 +56,15 @@ final class BluetoothBridge: NSObject, ObservableObject {
         guard let payloadData = UserDefaults.standard.data(forKey: "bridge.pairing"),
               let payload = try? JSONDecoder().decode(PairingPayload.self, from: payloadData),
               let keyData = KeychainStore.load(account: "bridge.local.private"),
-              let localKey = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: keyData) else { return }
+              let localKey = try? P256.KeyAgreement.PrivateKey(rawRepresentation: keyData) else { return }
         configureSession(payload: payload, privateKey: localKey)
         scanIfReady()
     }
 
-    private func configureSession(payload: PairingPayload, privateKey: Curve25519.KeyAgreement.PrivateKey) {
+    private func configureSession(payload: PairingPayload, privateKey: P256.KeyAgreement.PrivateKey) {
         do {
             guard let remoteKeyData = Data(base64Encoded: payload.publicKey) else { throw PairingError.invalidCode }
-            let remoteKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: remoteKeyData)
+            let remoteKey = try P256.KeyAgreement.PublicKey(derRepresentation: remoteKeyData)
             let sharedSecret = try privateKey.sharedSecretFromKeyAgreement(with: remoteKey)
             let key = sharedSecret.hkdfDerivedSymmetricKey(
                 using: SHA256.self,
@@ -104,6 +106,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     func disconnect() {
         isSearching = false
+        isNearby = false
         if let peripheral { central.cancelPeripheralConnection(peripheral) }
     }
 
@@ -113,7 +116,50 @@ final class BluetoothBridge: NSObject, ObservableObject {
         privateKey = nil
         sessionKey = nil
         UserDefaults.standard.removeObject(forKey: "bridge.pairing")
+        UserDefaults.standard.removeObject(forKey: "bridge.peripheralID")
         KeychainStore.remove(account: "bridge.local.private")
+    }
+
+    /// One-tap reconnect for when the Android phone is nearby but the link did not form.
+    func reconnectNow() {
+        guard !isConnected, pairing != nil else { return }
+        attemptDirectReconnect()
+    }
+
+    /// Keeps the automatic reconnect going when the app returns to the foreground
+    /// or the screen locks; the bluetooth-central background mode keeps the
+    /// scan and the connection running while the app is suspended.
+    func keepAlive() {
+        guard central.state == .poweredOn, pairing != nil, !isConnected else { return }
+        if central.isScanning || peripheral != nil { scanIfReady(); return }
+        attemptDirectReconnect()
+    }
+
+    /// Reconnects without waiting for an advertisement: the system may still
+    /// hold the link, or remember the peripheral from the last session.
+    private func attemptDirectReconnect() {
+        guard central.state == .poweredOn, pairing != nil, !isConnected else { return }
+        if let held = central.retrieveConnectedPeripherals(withServices: [Self.serviceID]).first {
+            attach(peripheral: held)
+            return
+        }
+        if let id = UserDefaults.standard.string(forKey: "bridge.peripheralID"),
+           let uuid = UUID(uuidString: id),
+           let remembered = central.retrievePeripherals(withIdentifiers: [uuid]).first {
+            connectionState = "Reconnecting to \(pairing?.displayName ?? "your Android phone")…"
+            onStatus?(connectionState)
+            attach(peripheral: remembered)
+            return
+        }
+        scanIfReady()
+    }
+
+    private func attach(peripheral newPeripheral: CBPeripheral) {
+        central.stopScan()
+        isSearching = false
+        peripheral = newPeripheral
+        newPeripheral.delegate = self
+        central.connect(newPeripheral)
     }
 
     private func scanIfReady() {
@@ -262,7 +308,9 @@ extension BluetoothBridge: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
-            scanIfReady()
+            // Tries the remembered link first, then falls back to scanning, so the
+            // phones reconnect on their own the moment they are back in range.
+            attemptDirectReconnect()
         case .poweredOff:
             isConnected = false
             isSearching = false
@@ -289,18 +337,19 @@ extension BluetoothBridge: CBCentralManagerDelegate {
         let expectedName = "SPB-\(prefix)"
         let advertisedName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
         guard advertisedName.uppercased() == expectedName else { return }
-        isSearching = false
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: "bridge.peripheralID")
+        markNearby()
+        attach(peripheral: peripheral)
         connectionState = "Connecting to \(pairing.displayName)…"
         onStatus?(connectionState)
-        central.stopScan()
-        self.peripheral = peripheral
-        peripheral.delegate = self
-        central.connect(peripheral, options: nil)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: "bridge.peripheralID")
         isConnected = true
         isSearching = false
+        isNearby = false
+        nearbyTimeout?.cancel()
         connectionState = "Connected — securing…"
         onStatus?(connectionState)
         peripheral.discoverServices([Self.serviceID])
@@ -325,7 +374,21 @@ extension BluetoothBridge: CBCentralManagerDelegate {
         isWriting = false
         connectionState = "Connection lost — reconnecting…"
         onStatus?(connectionState)
-        scanIfReady()
+        // The Android phone may still be within reach; a direct reconnect is faster
+        // than waiting for its next advertisement, and scanning continues as a fallback.
+        attemptDirectReconnect()
+    }
+
+    /// The Android phone is advertising nearby but the link is not up yet.
+    private func markNearby() {
+        guard !isConnected else { return }
+        isNearby = true
+        connectionState = "Android phone nearby but not linked"
+        onStatus?(connectionState)
+        nearbyTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in self?.isNearby = false }
+        nearbyTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: timeout)
     }
 }
 
@@ -353,7 +416,7 @@ extension BluetoothBridge: CBPeripheralDelegate {
         // A larger ATT MTU means fewer round trips per call-audio frame.
         peripheral.maximumWriteValueLength(for: .withResponse)
         guard let pairing, let privateKey else { return }
-        let localPublicKey = privateKey.publicKey.rawRepresentation.base64EncodedString()
+        let localPublicKey = privateKey.publicKey.derRepresentation.base64EncodedString()
         send(BridgePacket(type: "hello", pairingID: pairing.pairingID, publicKey: localPublicKey))
     }
 

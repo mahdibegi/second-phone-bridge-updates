@@ -357,8 +357,15 @@ class BridgePeripheral(private val service: BridgeService) {
                 return
             }
             val remoteKey = packet.optString("publicKey")
-            val remoteRaw = Base64.decode(remoteKey, Base64.NO_WRAP)
-            sessionKey = BridgeProtocol.deriveSessionKey(identity, remoteRaw)
+            val remoteDer = try { Base64.decode(remoteKey, Base64.NO_WRAP) } catch (_: Exception) { null }
+            if (remoteDer == null) {
+                sendPlain(JSONObject().put("type", "error").put("detail", "The iPhone sent an invalid pairing key"))
+                return
+            }
+            sessionKey = try { BridgeProtocol.deriveSessionKey(identity, remoteDer) } catch (error: Exception) {
+                sendPlain(JSONObject().put("type", "error").put("detail", "Could not agree on a session key: ${error.localizedMessage ?: "unknown error"}"))
+                return
+            }
             remotePublicKey = remoteKey
             sendPlain(JSONObject().put("type", "hello.ack").put("pairingID", identity.pairingId))
             sendSecure(JSONObject().put("type", "secure.ready"))

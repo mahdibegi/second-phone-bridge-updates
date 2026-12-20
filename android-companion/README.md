@@ -51,7 +51,7 @@ dropped rather than played late.
 ## Protocol
 
 Both sides speak JSON packets, either in the clear (`hello`, `hello.ack`) or sealed with AES-GCM
-under a key derived with X25519 and HKDF-SHA256 from the QR-code pairing. Packets are framed with a
+under a key derived with P-256 ECDH and HKDF-SHA256 from the QR-code pairing. Packets are framed with a
 4-byte big-endian length and carried over two GATT characteristics.
 
 | Packet | Direction | Purpose |

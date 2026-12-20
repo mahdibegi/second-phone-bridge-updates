@@ -2,6 +2,32 @@ import Foundation
 import SwiftUI
 import Combine
 import AudioToolbox
+import UIKit
+
+/// How incoming messages and calls from one contact behave on this iPhone.
+enum NotificationRule: String, Codable, CaseIterable, Identifiable {
+    case ring
+    case silent
+    case muted
+
+    var id: String { rawValue }
+
+    var titleKey: String {
+        switch self {
+        case .ring: return "notifyRing"
+        case .silent: return "notifySilent"
+        case .muted: return "notifyMuted"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .ring: return "bell.fill"
+        case .silent: return "bell"
+        case .muted: return "bell.slash.fill"
+        }
+    }
+}
 
 struct PhoneContact: Codable, Identifiable, Hashable {
     var id: String
@@ -17,19 +43,27 @@ struct PhoneContact: Codable, Identifiable, Hashable {
     }
 }
 
+/// Delivery state of an outgoing message that has not been confirmed by the Android phone yet.
+enum MessageDeliveryState: String, Codable {
+    case waiting
+    case failed
+}
+
 struct PhoneMessage: Codable, Identifiable, Hashable {
     var id: String
     var text: String
     var date: Date
     var isOutgoing: Bool
     var isDemo: Bool
+    var deliveryState: MessageDeliveryState?
 
-    init(id: String = UUID().uuidString, text: String, date: Date = .now, isOutgoing: Bool, isDemo: Bool = false) {
+    init(id: String = UUID().uuidString, text: String, date: Date = .now, isOutgoing: Bool, isDemo: Bool = false, deliveryState: MessageDeliveryState? = nil) {
         self.id = id
         self.text = text
         self.date = date
         self.isOutgoing = isOutgoing
         self.isDemo = isDemo
+        self.deliveryState = deliveryState
     }
 }
 
@@ -62,8 +96,9 @@ struct PhoneCall: Codable, Identifiable, Hashable {
     var duration: Int
     var simID: String?
     var isDemo: Bool
+    var usedSpeaker: Bool?
 
-    init(id: String = UUID().uuidString, contactName: String, phone: String, date: Date = .now, direction: String, duration: Int = 0, simID: String? = nil, isDemo: Bool = false) {
+    init(id: String = UUID().uuidString, contactName: String, phone: String, date: Date = .now, direction: String, duration: Int = 0, simID: String? = nil, isDemo: Bool = false, usedSpeaker: Bool? = nil) {
         self.id = id
         self.contactName = contactName
         self.phone = phone
@@ -72,6 +107,7 @@ struct PhoneCall: Codable, Identifiable, Hashable {
         self.duration = duration
         self.simID = simID
         self.isDemo = isDemo
+        self.usedSpeaker = usedSpeaker
     }
 }
 
@@ -108,7 +144,7 @@ struct PairingPayload: Codable, Equatable {
         }
 
         let payload = try JSONDecoder().decode(PairingPayload.self, from: data)
-        guard payload.version == 1,
+        guard payload.version == 2,
               !payload.pairingID.isEmpty,
               Data(base64Encoded: payload.publicKey) != nil else {
             throw PairingError.invalidCode
@@ -147,8 +183,17 @@ struct BridgePacket: Codable {
     var audio: String?
     var audioSequence: Int?
     var detail: String?
+    var contactID: String?
+    var photo: String?
+    var fileID: String?
+    var fileName: String?
+    var fileMime: String?
+    var fileSize: Int?
+    var fileChunkCount: Int?
+    var fileIndex: Int?
+    var fileChunk: String?
 
-    init(type: String, pairingID: String? = nil, publicKey: String? = nil, contacts: [PhoneContact]? = nil, conversations: [PhoneConversation]? = nil, calls: [PhoneCall]? = nil, sims: [PhoneSIM]? = nil, contactName: String? = nil, phone: String? = nil, text: String? = nil, messageID: String? = nil, simID: String? = nil, callID: String? = nil, audioCapability: String? = nil, audio: String? = nil, audioSequence: Int? = nil, detail: String? = nil) {
+    init(type: String, pairingID: String? = nil, publicKey: String? = nil, contacts: [PhoneContact]? = nil, conversations: [PhoneConversation]? = nil, calls: [PhoneCall]? = nil, sims: [PhoneSIM]? = nil, contactName: String? = nil, phone: String? = nil, text: String? = nil, messageID: String? = nil, simID: String? = nil, callID: String? = nil, audioCapability: String? = nil, audio: String? = nil, audioSequence: Int? = nil, detail: String? = nil, contactID: String? = nil, photo: String? = nil, fileID: String? = nil, fileName: String? = nil, fileMime: String? = nil, fileSize: Int? = nil, fileChunkCount: Int? = nil, fileIndex: Int? = nil, fileChunk: String? = nil) {
         self.type = type
         self.pairingID = pairingID
         self.publicKey = publicKey
@@ -166,6 +211,15 @@ struct BridgePacket: Codable {
         self.audio = audio
         self.audioSequence = audioSequence
         self.detail = detail
+        self.contactID = contactID
+        self.photo = photo
+        self.fileID = fileID
+        self.fileName = fileName
+        self.fileMime = fileMime
+        self.fileSize = fileSize
+        self.fileChunkCount = fileChunkCount
+        self.fileIndex = fileIndex
+        self.fileChunk = fileChunk
     }
 }
 
@@ -180,15 +234,19 @@ final class BridgeStore: ObservableObject {
     @Published private(set) var conversations: [PhoneConversation] = []
     @Published private(set) var calls: [PhoneCall] = []
     @Published private(set) var sims: [PhoneSIM] = []
+    @Published private(set) var notificationRules: [String: NotificationRule] = [:]
     @Published var statusMessage = ""
     @Published var lastError: String?
     @Published var pendingIncomingCall: String?
+    @Published private(set) var pendingIncomingCallerPhone: String?
     @Published private(set) var callAudioCapability: CallAudioCapability = .unknown
     @Published private(set) var callAudioDetail: String?
     @Published private(set) var isRemoteCallActive = false
     @Published private(set) var isCallAudioLive = false
     @Published private(set) var isCallAudioSessionActive = false
+    @Published private(set) var isCallSpeakerOn = false
     @Published var showingCallFeedback = false
+    @Published private(set) var fileTransfers: [FileTransfer] = []
 
     let transport = BluetoothBridge()
     let callCoordinator = CallCoordinator()
@@ -196,6 +254,19 @@ final class BridgeStore: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var uplinkSequence = 0
     private var uplinkBuffer = Data()
+    private var activeCallRule: NotificationRule = .ring
+    private var transferPayloads: [String: Data] = [:]
+    private var activeTransferID: String?
+    private var activeTransferChunk = 0
+    private var currentRelayedCall: RelayedCallInfo?
+
+    private struct RelayedCallInfo {
+        let name: String
+        let phone: String
+        let simID: String?
+        let direction: String
+        let started: Date
+    }
 
     init() {
         let savedLanguage = UserDefaults.standard.string(forKey: "bridge.language")
@@ -205,7 +276,7 @@ final class BridgeStore: ObservableObject {
             .store(in: &cancellables)
         loadStoredData()
         transport.onReconnect = { [weak self] in
-            guard let self, self.callCoordinator.hasActiveCall || self.isRemoteCallActive else { return }
+            guard let self, self.activeCallRule != .muted, self.callCoordinator.hasActiveCall || self.isRemoteCallActive else { return }
             AudioServicesPlaySystemSound(1007)
         }
         transport.onPacket = { [weak self] packet in
@@ -237,18 +308,220 @@ final class BridgeStore: ObservableObject {
                 if active {
                     self.callAudio.activateForCall()
                     self.isCallAudioLive = self.callAudio.isActive
+                    self.isCallSpeakerOn = self.callAudio.isUsingSpeaker
                 } else {
                     self.callAudio.endCallSession()
                     self.isCallAudioLive = false
+                    self.isCallSpeakerOn = false
                 }
             }
         }
         callAudio.onUplinkFrame = { [weak self] payload in
             Task { @MainActor in self?.sendUplink(payload) }
         }
+        transport.$isConnected
+            .receive(on: RunLoop.main)
+            .sink { [weak self] connected in
+                guard let self else { return }
+                if connected {
+                    self.pumpFileTransfers()
+                } else {
+                    self.pauseActiveFileTransfer()
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    /// Photo of the caller currently ringing, or nil when the contact has none.
+    func photo(for phone: String?) -> UIImage? {
+        ContactPhotoStore.shared.image(for: phone)
     }
 
     var isConnected: Bool { transport.isConnected }
+    var isNearby: Bool { transport.isNearby }
+    var isSearching: Bool { transport.isSearching }
+
+    func reconnectNow() { transport.reconnectNow() }
+
+    // MARK: - File transfers to the Android phone
+
+    /// Queues a picked photo or document and starts sending it over the encrypted link.
+    func sendFile(name: String, mime: String? = nil, data: Data) {
+        guard !data.isEmpty, data.count <= FileTransferSupport.maxFileSize else {
+            lastError = L10n.text("fileTooLarge", language: language)
+            return
+        }
+        let transfer = FileTransfer(
+            id: UUID().uuidString,
+            name: name,
+            mime: mime ?? FileTransferSupport.mimeType(for: URL(fileURLWithPath: name)),
+            size: data.count,
+            date: .now,
+            state: .waiting,
+            progress: 0
+        )
+        transferPayloads[transfer.id] = data
+        fileTransfers.insert(transfer, at: 0)
+        pumpFileTransfers()
+    }
+
+    func retryFileTransfer(_ id: String) {
+        guard let index = fileTransfers.firstIndex(where: { $0.id == id }), transferPayloads[id] != nil else { return }
+        fileTransfers[index].state = .waiting
+        fileTransfers[index].progress = 0
+        fileTransfers[index].errorText = nil
+        pumpFileTransfers()
+    }
+
+    func cancelFileTransfer(_ id: String) {
+        guard let index = fileTransfers.firstIndex(where: { $0.id == id }) else { return }
+        fileTransfers[index].state = .cancelled
+        transferPayloads.removeValue(forKey: id)
+        if activeTransferID == id {
+            transport.send(BridgePacket(type: "file.cancel", fileID: id))
+            activeTransferID = nil
+            activeTransferChunk = 0
+        }
+        pumpFileTransfers()
+    }
+
+    /// Moves a long transfer to the back when someone calls the Android phone camera, so the
+    /// audio path stays clear while the call is live.
+    private func deferActiveFileTransferForCall() {
+        guard let id = activeTransferID else { return }
+        setTransferState(id, state: .waiting, progress: 0)
+        activeTransferID = nil
+        activeTransferChunk = 0
+        transport.send(BridgePacket(type: "file.cancel", fileID: id))
+    }
+
+    private func pumpFileTransfers() {
+        guard isConnected, !isDemoMode else { return }
+        if activeTransferID != nil { return }
+        guard let next = fileTransfers.last(where: { $0.state == .waiting }), let payload = transferPayloads[next.id] else { return }
+        let chunkCount = max(1, Int(ceil(Double(payload.count) / Double(FileTransferSupport.chunkSize))))
+        setTransferState(next.id, state: .sending, progress: 0)
+        activeTransferID = next.id
+        activeTransferChunk = 0
+        transport.send(BridgePacket(
+            type: "file.start",
+            fileID: next.id,
+            fileName: next.name,
+            fileMime: next.mime,
+            fileSize: payload.count,
+            fileChunkCount: chunkCount
+        ))
+        sendActiveChunk()
+    }
+
+    private func sendActiveChunk() {
+        guard let id = activeTransferID, let payload = transferPayloads[id] else { return }
+        let offset = activeTransferChunk * FileTransferSupport.chunkSize
+        guard offset < payload.count else { return }
+        let end = min(offset + FileTransferSupport.chunkSize, payload.count)
+        let chunk = payload.subdata(in: offset..<end)
+        transport.send(BridgePacket(
+            type: "file.chunk",
+            fileID: id,
+            fileIndex: activeTransferChunk,
+            fileChunk: chunk.base64EncodedString()
+        ))
+    }
+
+    private func pauseActiveFileTransfer() {
+        guard let id = activeTransferID else { return }
+        setTransferState(id, state: .waiting, progress: 0)
+        activeTransferID = nil
+        activeTransferChunk = 0
+        transport.send(BridgePacket(type: "file.cancel", fileID: id))
+    }
+
+    private func setTransferState(_ id: String, state: FileTransfer.State, progress: Double?, savedAs: String? = nil, errorText: String? = nil) {
+        guard let index = fileTransfers.firstIndex(where: { $0.id == id }) else { return }
+        fileTransfers[index].state = state
+        if let progress { fileTransfers[index].progress = progress }
+        if let savedAs { fileTransfers[index].savedAs = savedAs }
+        fileTransfers[index].errorText = errorText
+    }
+
+    private func finishActiveTransfer() {
+        activeTransferID = nil
+        activeTransferChunk = 0
+        pumpFileTransfers()
+    }
+
+    private func handleFileAck(id: String, index: Int) {
+        guard activeTransferID == id, index == activeTransferChunk, let payload = transferPayloads[id] else { return }
+        let chunkCount = max(1, Int(ceil(Double(payload.count) / Double(FileTransferSupport.chunkSize))))
+        let sent = min(chunkCount, activeTransferChunk + 1)
+        setTransferState(id, state: .sending, progress: Double(sent) / Double(chunkCount))
+        activeTransferChunk += 1
+        if activeTransferChunk < chunkCount {
+            sendActiveChunk()
+        }
+    }
+
+    private func handleFileReceived(id: String, savedAs: String?) {
+        setTransferState(id, state: .sent, progress: 1, savedAs: savedAs)
+        transferPayloads.removeValue(forKey: id)
+        if activeTransferID == id { finishActiveTransfer() }
+    }
+
+    private func handleFileError(id: String, detail: String?) {
+        setTransferState(id, state: .failed, progress: nil, errorText: detail ?? L10n.text("transferFailed", language: language))
+        transferPayloads.removeValue(forKey: id)
+        if activeTransferID == id { finishActiveTransfer() }
+    }
+
+    private func handleFileChunkAck(id: String, index: Int) {
+        guard activeTransferID == id, index == activeTransferChunk, let payload = transferPayloads[id] else { return }
+        let chunkCount = max(1, Int(ceil(Double(payload.count) / Double(FileTransferSupport.chunkSize))))
+        let sent = min(chunkCount, activeTransferChunk + 1)
+        setTransferState(id, state: .sending, progress: Double(sent) / Double(chunkCount))
+        activeTransferChunk += 1
+        if activeTransferChunk < chunkCount {
+            sendActiveChunk()
+        }
+    }
+
+    /// The rule is keyed by phone number so a contact and a conversation share one setting.
+    func notificationRule(for phone: String) -> NotificationRule {
+        notificationRules[Self.normalizedPhone(phone)] ?? .ring
+    }
+
+    func setNotificationRule(_ rule: NotificationRule, for phone: String) {
+        let key = Self.normalizedPhone(phone)
+        guard !key.isEmpty else { return }
+        if rule == .ring {
+            notificationRules.removeValue(forKey: key)
+        } else {
+            notificationRules[key] = rule
+        }
+        persistNotificationRules()
+    }
+
+    private static func normalizedPhone(_ phone: String) -> String {
+        phone.filter { $0.isNumber || $0 == "+" }
+    }
+
+    private func persistNotificationRules() {
+        LocalVault.save(notificationRules, for: "notificationRules")
+    }
+
+    /// Plays the alert for an incoming message according to the sender's rule.
+    private func notifyIncomingMessage(from phone: String) {
+        switch notificationRule(for: phone) {
+        case .ring:
+            // A normal incoming SMS while the user is not already looking at the app.
+            AudioServicesPlaySystemSound(1007)
+        case .silent:
+            let feedback = UINotificationFeedbackGenerator()
+            feedback.prepare()
+            feedback.notificationOccurred(.success)
+        case .muted:
+            break
+        }
+    }
 
     func enterDemoMode() {
         isDemoMode = true
@@ -287,6 +560,7 @@ final class BridgeStore: ObservableObject {
         conversations = []
         calls = []
         sims = []
+        ContactPhotoStore.shared.removeAll()
         ["contacts", "conversations", "calls", "sims"].forEach { LocalVault.delete($0) }
         UserDefaults.standard.removeObject(forKey: "bridge.contacts")
         UserDefaults.standard.removeObject(forKey: "bridge.conversations")
@@ -303,12 +577,88 @@ final class BridgeStore: ObservableObject {
             conversations[index].messages.append(PhoneMessage(text: body, isOutgoing: true, isDemo: true))
             return
         }
-        guard isConnected else {
-            lastError = L10n.text("connectBeforeSending", language: language)
+        let selectedSIM = simID ?? conversation.simID
+        if !isConnected {
+            // Keep the reply in the thread and send it automatically once the Android phone is back.
+            conversations[index].messages.append(PhoneMessage(text: body, isOutgoing: true, deliveryState: .waiting))
+            persistData()
             return
         }
-        let selectedSIM = simID ?? conversation.simID
-        transport.send(BridgePacket(type: "sms.send", phone: conversation.phone, text: body, simID: selectedSIM))
+        transport.send(BridgePacket(type: "sms.send", phone: conversation.phone, text: body, messageID: UUID().uuidString, simID: selectedSIM))
+    }
+
+    /// Tries to send a queued message again after the Android phone rejected it.
+    func retryMessage(_ messageID: String) {
+        for conversationIndex in conversations.indices {
+            guard let messageIndex = conversations[conversationIndex].messages.firstIndex(where: { $0.id == messageID }),
+                  conversations[conversationIndex].messages[messageIndex].deliveryState == .failed else { continue }
+            conversations[conversationIndex].messages[messageIndex].deliveryState = .waiting
+            persistData()
+            if isConnected {
+                let conversation = conversations[conversationIndex]
+                sendQueuedMessage(conversations[conversationIndex].messages[messageIndex], in: conversation)
+            }
+            return
+        }
+    }
+
+    private func sendQueuedMessage(_ message: PhoneMessage, in conversation: PhoneConversation) {
+        transport.send(BridgePacket(type: "sms.send", phone: conversation.phone, text: message.text, messageID: message.id, simID: conversation.simID))
+    }
+
+    /// Sends every reply that was written while the Android phone was away.
+    private func flushQueuedMessages() {
+        guard isConnected, !isDemoMode else { return }
+        for conversation in conversations {
+            for message in conversation.messages where message.isOutgoing && message.deliveryState == .waiting {
+                sendQueuedMessage(message, in: conversation)
+            }
+        }
+    }
+
+    private func restoreQueuedMessages(_ queued: [(phone: String, message: PhoneMessage)]) {
+        for item in queued {
+            if let index = conversations.firstIndex(where: { $0.phone == item.phone }) {
+                if !conversations[index].messages.contains(where: { $0.id == item.message.id }) {
+                    conversations[index].messages.append(item.message)
+                }
+            } else {
+                let contact = contacts.first(where: { $0.phone == item.phone })
+                conversations.insert(PhoneConversation(
+                    contactID: contact?.id ?? item.phone,
+                    contactName: contact?.name ?? item.phone,
+                    phone: item.phone,
+                    messages: [item.message],
+                    simID: sims.first?.id
+                ), at: 0)
+            }
+        }
+    }
+
+    /// Clears the waiting state of a queued message once the Android phone confirms it.
+    private func confirmQueuedMessage(phone: String, body: String, messageID: String?) -> Bool {
+        guard let index = conversations.firstIndex(where: { $0.phone == phone }) else { return false }
+        if let messageID,
+           let messageIndex = conversations[index].messages.firstIndex(where: { $0.id == messageID && $0.deliveryState != nil }) {
+            conversations[index].messages[messageIndex].deliveryState = nil
+            return true
+        }
+        if messageID == nil,
+           let messageIndex = conversations[index].messages.firstIndex(where: { $0.isOutgoing && $0.deliveryState == .waiting && $0.text == body }) {
+            conversations[index].messages[messageIndex].deliveryState = nil
+            return true
+        }
+        return false
+    }
+
+    private func markQueuedMessageFailed(messageID: String) -> Bool {
+        for conversationIndex in conversations.indices {
+            if let messageIndex = conversations[conversationIndex].messages.firstIndex(where: { $0.id == messageID }) {
+                conversations[conversationIndex].messages[messageIndex].deliveryState = .failed
+                return true
+            }
+        }
+        return false
     }
 
     func sendCall(to contactName: String, phone: String, simID: String?) {
@@ -321,7 +671,13 @@ final class BridgeStore: ObservableObject {
             return
         }
         callCoordinator.startOutgoing(name: contactName, phone: phone)
+        activeCallRule = .ring
         transport.send(BridgePacket(type: "call.request", contactName: contactName, phone: phone, simID: simID))
+    }
+
+    func toggleCallSpeaker() {
+        callAudio.toggleSpeaker()
+        isCallSpeakerOn = callAudio.isUsingSpeaker
     }
 
     func openConversation(with contact: PhoneContact) -> PhoneConversation {
@@ -351,6 +707,7 @@ final class BridgeStore: ObservableObject {
 
     /// Starts relaying the Android phone's call audio to the iPhone ear piece/speaker.
     func startCallAudio() {
+        guard activeCallRule != .muted else { return }
         let capability = callAudioCapability
         guard capability.canHearCaller else { return }
         guard !callAudio.isActive else { return }
@@ -359,6 +716,7 @@ final class BridgeStore: ObservableObject {
         if isCallAudioSessionActive {
             callAudio.activateForCall()
             isCallAudioLive = callAudio.isActive
+            isCallSpeakerOn = callAudio.isUsingSpeaker
             return
         }
         if capability.canCarryMicrophone {
@@ -367,16 +725,19 @@ final class BridgeStore: ObservableObject {
                 if !granted { self.lastError = L10n.text("microphoneNeeded", language: self.language) }
                 self.callAudio.start(captureMicrophone: granted)
                 self.isCallAudioLive = self.callAudio.isActive
+                self.isCallSpeakerOn = self.callAudio.isUsingSpeaker
             }
         } else {
             callAudio.start(captureMicrophone: false)
             isCallAudioLive = callAudio.isActive
+            isCallSpeakerOn = callAudio.isUsingSpeaker
         }
     }
 
     func stopCallAudio() {
         callAudio.stop()
         isCallAudioLive = false
+        isCallSpeakerOn = false
         uplinkSequence = 0
         uplinkBuffer.removeAll()
     }
@@ -401,36 +762,88 @@ final class BridgeStore: ObservableObject {
             statusMessage = L10n.text("connected", language: language)
             transport.send(BridgePacket(type: "sync.request"))
         case "sync.result":
+            // Replies queued while the Android phone was away are not in its SMS database yet.
+            let queued = conversations.flatMap { conversation in
+                conversation.messages
+                    .filter { $0.isOutgoing && $0.deliveryState != nil }
+                    .map { (phone: conversation.phone, message: $0) }
+            }
             if let incoming = packet.contacts { contacts = incoming }
             if let incoming = packet.conversations { conversations = incoming }
             if let incoming = packet.calls { calls = incoming }
             if let incoming = packet.sims { sims = incoming }
+            restoreQueuedMessages(queued)
+            // Contact photos follow in their own packets; start from a clean cache so photos
+            // removed on the Android phone disappear here too.
+            ContactPhotoStore.shared.removeAll()
             isPaired = true
             isDemoMode = false
             persistData()
+            flushQueuedMessages()
+        case "contact.photo":
+            guard let phone = packet.phone,
+                  let payload = packet.photo,
+                  let data = Data(base64Encoded: payload) else { return }
+            ContactPhotoStore.shared.store(data, for: phone)
+
+        case "file.ack":
+            if let id = packet.fileID, let index = packet.fileIndex {
+                handleFileAck(id: id, index: index)
+            }
+        case "file.received":
+            if let id = packet.fileID {
+                handleFileReceived(id: id, savedAs: packet.fileName)
+            }
+        case "file.error":
+            if let id = packet.fileID {
+                handleFileError(id: id, detail: packet.detail)
+            }
         case "sms.received", "sms.sent":
             guard let phone = packet.phone, let body = packet.text else { return }
             let contact = contacts.first(where: { $0.phone == phone })
             let name = packet.contactName ?? contact?.name ?? phone
             let outgoing = packet.type == "sms.sent"
+            if outgoing, confirmQueuedMessage(phone: phone, body: body, messageID: packet.messageID) {
+                persistData()
+                return
+            }
             if let index = conversations.firstIndex(where: { $0.phone == phone }) {
                 conversations[index].messages.append(PhoneMessage(text: body, isOutgoing: outgoing))
             } else {
                 conversations.insert(PhoneConversation(contactID: contact?.id ?? phone, contactName: name, phone: phone, messages: [PhoneMessage(text: body, isOutgoing: outgoing)]), at: 0)
             }
             persistData()
+            if !outgoing { notifyIncomingMessage(from: phone) }
         case "call.incoming":
             let name = packet.contactName ?? packet.phone ?? L10n.text("unknownCaller", language: language)
-            pendingIncomingCall = name
+            let rule = notificationRule(for: packet.phone ?? "")
+            activeCallRule = rule
+            pendingIncomingCallerPhone = packet.phone
             callAudioCapability = CallAudioCapability(raw: packet.audioCapability)
-            guard callAudioCapability.canHearCaller else {
-                lastError = L10n.text("audioNotSupported", language: language)
-                return
+            switch rule {
+            case .ring:
+                pendingIncomingCall = name
+                currentRelayedCall = RelayedCallInfo(name: name, phone: packet.phone ?? "Unknown", simID: packet.simID, direction: "incoming", started: Date())
+                guard callAudioCapability.canHearCaller else {
+                    lastError = L10n.text("audioNotSupported", language: language)
+                    return
+                }
+                callCoordinator.reportIncoming(name: name, phone: packet.phone ?? "Unknown")
+            case .silent:
+                // A silent contact may not ring, so CallKit is not presented; a single
+                // haptic tells the user a call is waiting without any sound.
+                pendingIncomingCall = name
+                currentRelayedCall = RelayedCallInfo(name: name, phone: packet.phone ?? "Unknown", simID: packet.simID, direction: "incoming", started: Date())
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            case .muted:
+                // Muted contacts never ring, buzz or appear in CallKit.
+                pendingIncomingCall = nil
+                stopCallAudio()
             }
-            callCoordinator.reportIncoming(name: name, phone: packet.phone ?? "Unknown")
         case "call.started":
             statusMessage = packet.detail ?? "Call started on Android"
             if let phone = packet.phone {
+                currentRelayedCall = RelayedCallInfo(name: packet.contactName ?? phone, phone: phone, simID: packet.simID, direction: "outgoing", started: Date())
                 calls.insert(PhoneCall(contactName: packet.contactName ?? phone, phone: phone, direction: "outgoing", simID: packet.simID), at: 0)
                 persistData()
             }
@@ -439,14 +852,31 @@ final class BridgeStore: ObservableObject {
             let isLive = packet.detail == "active"
             isRemoteCallActive = packet.detail == "ringing" || isLive
             if isLive {
+                deferActiveFileTransferForCall()
                 startCallAudio()
             } else {
                 stopCallAudio()
             }
-            if wasActive && !isRemoteCallActive && callAudioCapability.canHearCaller { showingCallFeedback = true }
+            if wasActive && !isRemoteCallActive && callAudioCapability.canHearCaller && activeCallRule != .muted { showingCallFeedback = true }
             if !isRemoteCallActive {
+                if let info = currentRelayedCall {
+                    let duration = max(0, Int(Date().timeIntervalSince(info.started)))
+                    calls.insert(PhoneCall(
+                        contactName: info.name,
+                        phone: info.phone,
+                        date: info.started,
+                        direction: info.direction,
+                        duration: duration,
+                        simID: info.simID,
+                        usedSpeaker: callAudio.isUsingSpeaker
+                    ), at: 0)
+                    persistData()
+                }
                 pendingIncomingCall = nil
+                pendingIncomingCallerPhone = nil
+                currentRelayedCall = nil
                 if wasActive { callCoordinator.finishActiveCall() }
+                activeCallRule = .ring
             }
             statusMessage = isRemoteCallActive ? L10n.text("incomingCall", language: language) : ""
         case "call.audio_status":
@@ -462,11 +892,26 @@ final class BridgeStore: ObservableObject {
                   let data = Data(base64Encoded: payload) else { return }
             callAudio.play(data)
             isCallAudioLive = callAudio.isActive
+            if currentRelayedCall != nil {
+                callAudio.updateSpeakerState()
+            }
+        case "call.audio":
+            // Frames only mean something once the call is answered and the iPhone is playing it:
+            // audio captured while the Android phone is still ringing is not a conversation.
+            guard callAudioCapability.canHearCaller,
+                  callAudio.isActive,
+                  let payload = packet.audio,
+                  let data = Data(base64Encoded: payload) else { return }
+            callAudio.play(data)
+            isCallAudioLive = callAudio.isActive
         case "call.record":
             guard let phone = packet.phone else { return }
             calls.insert(PhoneCall(contactName: packet.contactName ?? phone, phone: phone, direction: packet.detail ?? "outgoing", simID: packet.simID), at: 0)
             persistData()
         case "error":
+            if let messageID = packet.messageID, markQueuedMessageFailed(messageID: messageID) {
+                persistData()
+            }
             lastError = packet.detail ?? L10n.text("genericBridgeError", language: language)
         default:
             break
@@ -486,6 +931,7 @@ final class BridgeStore: ObservableObject {
         conversations = LocalVault.load([PhoneConversation].self, for: "conversations") ?? []
         calls = LocalVault.load([PhoneCall].self, for: "calls") ?? []
         sims = LocalVault.load([PhoneSIM].self, for: "sims") ?? []
+        notificationRules = LocalVault.load([String: NotificationRule].self, for: "notificationRules") ?? [:]
         isPaired = UserDefaults.standard.data(forKey: "bridge.pairing") != nil
     }
 }
