@@ -99,6 +99,61 @@ an account or an interstitial, so it does not require a Play-specific backend.
 `MODIFY_PHONE_STATE` is only *checked* as an alternative grant; it is not declared, because ordinary
 apps cannot hold it.
 
+## Get the built packages
+
+GitHub Actions builds the app on every change under `android-companion/`:
+
+- Workflow: `https://github.com/mahdibegi/second-phone-bridge/actions/workflows/android-companion.yml`
+- Open the newest green run, scroll to **Artifacts**, and download
+  `second-phone-bridge-android`. It contains `app-release.apk`, `app-debug.apk` and
+  `app-release.aab`.
+
+GitHub requires you to be signed in to download artifacts from a private repository.
+
+Build it yourself instead, with a JDK 17 and the Android SDK 35 installed:
+
+```bash
+cd android-companion
+./scripts/make-release-keystore.sh      # once; creates keystore/ which is never committed
+./gradlew :app:testDebugUnitTest        # the codec tests
+./gradlew :app:assembleRelease :app:assembleDebug :app:bundleRelease
+```
+
+Outputs land in `app/build/outputs/apk/release/`, `apk/debug/` and `bundle/release/`.
+
+**Updating over an installed build.** Both APKs use the same package name
+(`com.secondphonebridge.companion`), so Android replaces the existing installation and keeps its
+data — provided the signing key matches. CI restores the same generated key from the Actions cache on
+each run; if that cache is ever evicted or rotated, Android will refuse the update with
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, and the fix is to uninstall the old build once. A build you
+sign yourself with your own key has the same rule.
+
 ## Automated checks
 
 See [TEST-REPORT.md](TEST-REPORT.md) for what was actually executed, and what could not be.
+
+## Known limitations
+
+These are properties of Android, not unfinished work; the app says so in its own UI instead of
+pretending otherwise.
+
+- **Two-way call audio** needs `CAPTURE_AUDIO_OUTPUT`, which only a system-signed build receives.
+  A normally installed app gets downlink-only audio, or none, depending on the device. The probe
+  reports which one, and the iPhone shows that result.
+- **SMS** can only be read or sent while this app holds the default-SMS role. Without the role the
+  app syncs no conversations and the reply path explains why.
+- **Answering and ending a cellular call** from the iPhone depends on `ANSWER_PHONE_CALLS` plus
+  device policy; some builds only allow `MODIFY_PHONE_STATE`, which ordinary apps cannot hold.
+- **SIM labels and numbers** are often unavailable to apps; when the platform withholds them the
+  sheet shows what it has rather than inventing a name.
+- **Wi-Fi pairing is link-only in this version.** The milestone establishes the authenticated,
+  encrypted DataChannel. Contacts, SMS, calls and file transfer over that channel are the next
+  roadmap items; over Bluetooth they already work. The Home screen and Help state this in the app.
+- **No background connection without the foreground service.** Android 12+ may stop the service when
+  the user force-stops the app; the link then needs the app opened and the QR flow repeated.
+- **Bluetooth LE requires hardware support.** Devices without BLE can still use Wi-Fi pairing; the
+  manifest marks BLE as optional rather than hiding the app from them.
+- **The app is not F-Droid or Play-policy certified.** Reading SMS and call log requires a
+  default-SMS role and a declared core purpose; publishing to Play would need that justification
+  reviewed. Nothing here bypasses those rules.
+

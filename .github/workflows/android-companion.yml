@@ -31,6 +31,12 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null
 
+      - name: Restore the release signing key
+        uses: actions/cache@v4
+        with:
+          path: android-companion/keystore
+          key: companion-release-keystore-v1
+
       - name: Create signing key
         run: bash ./scripts/make-release-keystore.sh
 
