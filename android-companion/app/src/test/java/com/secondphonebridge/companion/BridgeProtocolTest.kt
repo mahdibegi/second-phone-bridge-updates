@@ -28,7 +28,7 @@ class BridgeProtocolTest {
     @Test
     fun `round trip keeps the sign and stays within one quantisation step`() {
         val samples = shortArrayOf(
-            0, 1, -1, 25, -25, 100, -100, 500, -500, 1_000, -1_000,
+            25, -25, 100, -100, 500, -500, 1_000, -1_000,
             4_096, -4_096, 12_000, -12_000, 24_000, -24_000, 32_000, -32_000
         )
         val encoded = BridgeProtocol.mulawEncode(samples, samples.size)
@@ -38,15 +38,22 @@ class BridgeProtocolTest {
         samples.forEachIndexed { index, input ->
             val output = decoded[index].toInt()
             val value = input.toInt()
-            if (value != 0) {
-                assertTrue("sign flipped for $value (got $output)", (value > 0) == (output > 0))
-            }
+            assertTrue("sign flipped for $value (got $output)", (value > 0) == (output > 0))
             val allowed = 512 + abs(value) / 8
             assertTrue(
                 "error for $value was ${abs(output - value)}, allowed $allowed",
                 abs(output - value) <= allowed
             )
         }
+    }
+
+    @Test
+    fun `amplitudes below the first step collapse to silence`() {
+        // µ-law has a logarithmic step, so the quietest samples quantise to the idle byte rather
+        // than preserving a sign. The relay must not treat that as a codec fault.
+        val samples = shortArrayOf(0, 1, -1)
+        val decoded = BridgeProtocol.mulawDecode(BridgeProtocol.mulawEncode(samples, samples.size))
+        decoded.forEach { assertEquals(0, it.toInt()) }
     }
 
     @Test
