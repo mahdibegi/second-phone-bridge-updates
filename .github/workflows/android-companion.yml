@@ -34,6 +34,9 @@ jobs:
       - name: Create signing key
         run: bash ./scripts/make-release-keystore.sh
 
+      - name: Run unit tests
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest
+
       - name: Build companion APK and bundle
         run: bash ./gradlew --no-daemon :app:assembleRelease :app:assembleDebug :app:bundleRelease
 

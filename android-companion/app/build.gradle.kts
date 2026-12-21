@@ -18,8 +18,8 @@ android {
         // and it lets the app install on phones older than Android 13.
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
 
     signingConfigs {
@@ -56,4 +56,6 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("io.github.webrtc-sdk:android:125.6422.07")
+
+    testImplementation("junit:junit:4.13.2")
 }
