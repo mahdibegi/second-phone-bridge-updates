@@ -28,6 +28,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.integration.android.IntentIntegrator
 import com.google.zxing.qrcode.QRCodeWriter
 
 class MainActivity : Activity() {
@@ -43,13 +44,45 @@ class MainActivity : Activity() {
     private lateinit var smsRoleButton: Button
     private lateinit var connectionMessage: String
     private var securelyConnected = false
+    private var wifiMessage = ""
+    private var wifiConnected = false
+    private var wifiPairingRequested = false
+    private var wifiFlowActive = false
+    private var wifiScanRequested = false
+    private var wifiQrDialog: AlertDialog? = null
+
+    private val wifiCameraRequest = 110
 
     private val uiPreferences by lazy { getSharedPreferences("bridge.ui", Context.MODE_PRIVATE) }
+    private val wifiPreferences by lazy { getSharedPreferences("bridge.wifi.ui", Context.MODE_PRIVATE) }
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != BridgeService.ACTION_STATUS) return
-            connectionMessage = intent.getStringExtra("message") ?: getString(R.string.waiting_for_iphone)
-            securelyConnected = intent.getBooleanExtra("connected", false)
+            when (intent?.action) {
+                BridgeService.ACTION_STATUS -> {
+                    connectionMessage = intent.getStringExtra("message") ?: getString(R.string.waiting_for_iphone)
+                    securelyConnected = intent.getBooleanExtra("connected", false)
+                }
+                BridgeService.ACTION_WIFI_STATUS -> {
+                    wifiMessage = intent.getStringExtra("message") ?: ""
+                    wifiConnected = intent.getBooleanExtra("connected", false)
+                    val qr = intent.getStringExtra("qrPayload")
+                    if (wifiConnected) {
+                        wifiFlowActive = false
+                        wifiPairingRequested = false
+                        wifiQrDialog?.dismiss()
+                        wifiQrDialog = null
+                    } else if (wifiFlowActive && !qr.isNullOrBlank()) {
+                        wifiPairingRequested = false
+                        showWifiPairingDialog(qr)
+                    } else if (wifiFlowActive && listOf("expired", "timed out", "failed", "cancelled", "could not", "invalid", "lost", "closed", "rejected").any { wifiMessage.contains(it, ignoreCase = true) }) {
+                        wifiFlowActive = false
+                        wifiPairingRequested = false
+                        wifiQrDialog?.dismiss()
+                        wifiQrDialog = null
+                    }
+                }
+                else -> return
+            }
             if (::content.isInitialized) renderContent()
         }
     }
@@ -73,6 +106,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         connectionMessage = uiPreferences.getString("message", getString(R.string.waiting_for_iphone)) ?: getString(R.string.waiting_for_iphone)
         securelyConnected = uiPreferences.getBoolean("connected", false)
+        wifiMessage = wifiPreferences.getString("message", getString(R.string.wifi_ready)) ?: getString(R.string.wifi_ready)
+        wifiConnected = BridgeService.current?.wifi?.isConnected() == true
         configureSystemBars()
         try {
             identity = BridgeProtocol.loadOrCreateIdentity(this)
@@ -87,7 +122,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         if (!receiverRegistered) {
-            val filter = IntentFilter(BridgeService.ACTION_STATUS)
+            val filter = IntentFilter(BridgeService.ACTION_STATUS).apply { addAction(BridgeService.ACTION_WIFI_STATUS) }
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
@@ -98,6 +133,8 @@ class MainActivity : Activity() {
         }
         connectionMessage = uiPreferences.getString("message", connectionMessage) ?: connectionMessage
         securelyConnected = uiPreferences.getBoolean("connected", securelyConnected)
+        wifiMessage = wifiPreferences.getString("message", wifiMessage) ?: wifiMessage
+        wifiConnected = BridgeService.current?.wifi?.isConnected() == true
         renderContent()
     }
 
@@ -202,8 +239,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             background = rounded(accentColor, dp(30))
-            contentDescription = getString(R.string.show_pairing_qr)
-            setOnClickListener { showPairingDialog() }
+            contentDescription = getString(R.string.wifi_show_qr)
+            setOnClickListener { showWifiPairing() }
         }
         val qrParams = LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginStart = dp(12) }
         bar.addView(qr, qrParams)
@@ -232,6 +269,8 @@ class MainActivity : Activity() {
     }
 
     private fun renderHome() {
+        content.addView(wifiConnectionCard())
+        addGap(content, 12)
         content.addView(connectionCard())
         addGap(content, 16)
         val tiles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -269,6 +308,8 @@ class MainActivity : Activity() {
                 intArrayOf(Color.rgb(92, 66, 220), Color.rgb(126, 91, 245))
             ).apply { cornerRadius = dp(26).toFloat() }
         }
+        card.addView(label(getString(R.string.legacy_bluetooth_title), 12f, Color.rgb(226, 220, 255), true))
+        addGap(card, 10)
         val devices = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         devices.addView(whitePill(getString(R.string.android_this_phone)))
         val link = label("  ··· ᛒ ···  ", 14f, Color.rgb(226, 220, 255), true).apply { gravity = Gravity.CENTER }
@@ -332,6 +373,197 @@ class MainActivity : Activity() {
         }
         card.addView(button, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         return card
+    }
+
+    private fun wifiConnectionCard(): View {
+        val paired = getSharedPreferences("bridge.wifi", Context.MODE_PRIVATE).getString("clientKey", null) != null
+        val clientName = getSharedPreferences("bridge.wifi", Context.MODE_PRIVATE).getString("clientName", null).orEmpty()
+        val card = sectionCard(
+            getString(R.string.wifi_title),
+            getString(R.string.wifi_description)
+        )
+        card.addView(label(
+            if (wifiConnected) getString(R.string.wifi_connected) else wifiMessage.ifBlank { getString(R.string.wifi_ready) },
+            13f,
+            if (wifiConnected) successColor else mutedColor,
+            true
+        ))
+        if (paired && !wifiConnected) {
+            addGap(card, 4)
+            card.addView(label(getString(R.string.wifi_paired_device, clientName.ifBlank { getString(R.string.iphone) }), 12f, mutedColor))
+        }
+        addGap(card, 10)
+        card.addView(actionButton(
+            if (wifiConnected) getString(R.string.wifi_disconnect) else getString(R.string.wifi_show_qr),
+            primary = !wifiConnected
+        ) {
+            if (wifiConnected) disconnectWifi() else showWifiPairing()
+        })
+        addGap(card, 7)
+        val scanButton = actionButton(getString(R.string.wifi_scan_offer)) { scanWifiOffer() }
+        scanButton.isEnabled = BridgeService.current?.wifi?.hasPendingPairing() == true
+        card.addView(scanButton)
+        if (paired) {
+            addGap(card, 7)
+            card.addView(actionButton(getString(R.string.wifi_forget), primary = false) { confirmForgetWifiClient() })
+        }
+        return card
+    }
+
+    private fun showWifiPairing() {
+        if (identity == null) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.pairing_unavailable)
+                .setMessage(getString(R.string.key_error_detail, identityError ?: getString(R.string.unknown_error)))
+                .setPositiveButton(R.string.retry) { _, _ -> retryIdentity() }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+            return
+        }
+        wifiPairingRequested = true
+        wifiFlowActive = true
+        try {
+            val intent = Intent(this, BridgeService::class.java).setAction(BridgeService.ACTION_WIFI_START_PAIRING)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        } catch (error: Exception) {
+            wifiPairingRequested = false
+            wifiFlowActive = false
+            Toast.makeText(this, error.localizedMessage ?: getString(R.string.wifi_pairing_failed), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showWifiPairingDialog(qr: String) {
+        val isAnswer = try { org.json.JSONObject(qr).optString("kind").contains("answer") } catch (_: Exception) { false }
+        val bitmap = createQr(qr, 840)
+        if (bitmap == null) {
+            wifiFlowActive = false
+            Toast.makeText(this, R.string.wifi_qr_failed, Toast.LENGTH_LONG).show()
+            return
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(8), dp(16), dp(4))
+        }
+        val instruction = if (isAnswer) R.string.wifi_answer_instructions else R.string.wifi_pairing_instructions
+        panel.addView(label(getString(instruction), 13f, mutedColor).apply { gravity = Gravity.CENTER })
+        addGap(panel, 12)
+        panel.addView(ImageView(this).apply {
+            contentDescription = getString(R.string.secure_pairing_qr)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = rounded(Color.WHITE, dp(18))
+            setImageBitmap(bitmap)
+        }, LinearLayout.LayoutParams(dp(260), dp(260)))
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (isAnswer) R.string.wifi_answer_qr_title else R.string.wifi_pairing_qr_title)
+            .setView(panel)
+            .setPositiveButton(R.string.done, null)
+            .setNegativeButton(R.string.wifi_cancel_pairing) { _, _ -> cancelWifiPairing() }
+            .create()
+        dialog.setOnCancelListener { cancelWifiPairing() }
+        dialog.setOnDismissListener { if (wifiQrDialog === dialog) wifiQrDialog = null }
+        wifiQrDialog?.dismiss()
+        wifiQrDialog = dialog
+        dialog.show()
+    }
+
+    private fun scanWifiOffer() {
+        if (BridgeService.current?.wifi?.hasPendingPairing() != true) {
+            Toast.makeText(this, R.string.wifi_create_qr_first, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!hasPermission(Manifest.permission.CAMERA)) {
+            wifiScanRequested = true
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), wifiCameraRequest)
+            return
+        }
+        wifiFlowActive = true
+        try {
+            IntentIntegrator(this)
+                .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                .setPrompt(getString(R.string.wifi_scan_offer_prompt))
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+                .initiateScan()
+        } catch (error: Exception) {
+            wifiFlowActive = false
+            Toast.makeText(this, error.localizedMessage ?: getString(R.string.wifi_scanner_failed), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun reviewWifiOffer(signal: String) {
+        val endpoint = BridgeService.current?.wifi
+        if (endpoint == null) {
+            wifiFlowActive = false
+            Toast.makeText(this, R.string.wifi_bridge_unavailable, Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            val preview = endpoint.inspectOffer(signal)
+            val approve = {
+                try {
+                    endpoint.acceptOffer(signal, approvedByUser = true)
+                    wifiFlowActive = true
+                } catch (error: Exception) {
+                    wifiFlowActive = false
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.wifi_pairing_failed)
+                        .setMessage(error.localizedMessage ?: getString(R.string.wifi_pairing_failed))
+                        .setPositiveButton(R.string.ok, null)
+                        .show()
+                }
+            }
+            if (preview.isTrusted) {
+                approve()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.wifi_approve_device_title)
+                    .setMessage(getString(R.string.wifi_new_client, preview.deviceName, preview.fingerprint))
+                    .setNegativeButton(R.string.cancel) { _, _ -> cancelWifiPairing() }
+                    .setPositiveButton(R.string.wifi_approve_device) { _, _ -> approve() }
+                    .setOnCancelListener { cancelWifiPairing() }
+                    .show()
+            }
+        } catch (error: Exception) {
+            wifiFlowActive = false
+            AlertDialog.Builder(this)
+                .setTitle(R.string.wifi_pairing_failed)
+                .setMessage(error.localizedMessage ?: getString(R.string.wifi_pairing_failed))
+                .setPositiveButton(R.string.ok, null)
+                .show()
+        }
+    }
+
+    private fun cancelWifiPairing() {
+        wifiPairingRequested = false
+        wifiFlowActive = false
+        wifiQrDialog?.dismiss()
+        wifiQrDialog = null
+        try {
+            startService(Intent(this, BridgeService::class.java).setAction(BridgeService.ACTION_WIFI_CANCEL_PAIRING))
+        } catch (_: Exception) { }
+    }
+
+    private fun disconnectWifi() {
+        wifiFlowActive = false
+        wifiQrDialog?.dismiss()
+        wifiQrDialog = null
+        startService(Intent(this, BridgeService::class.java).setAction(BridgeService.ACTION_WIFI_DISCONNECT))
+    }
+
+    private fun confirmForgetWifiClient() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.wifi_forget_title)
+            .setMessage(R.string.wifi_forget_body)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.wifi_forget) { _, _ ->
+                wifiFlowActive = false
+                wifiQrDialog?.dismiss()
+                wifiQrDialog = null
+                startService(Intent(this, BridgeService::class.java).setAction(BridgeService.ACTION_WIFI_FORGET))
+            }
+            .show()
     }
 
     private fun whitePill(text: String) = TextView(this).apply {
@@ -732,6 +964,16 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Android; retained for system role result compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        val scanResult = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+        if (scanResult != null) {
+            val contents = scanResult.contents
+            if (contents.isNullOrBlank()) {
+                cancelWifiPairing()
+            } else {
+                reviewWifiOffer(contents)
+            }
+            return
+        }
         if (requestCode == smsRoleRequest) {
             if (isSmsReady()) requestPermissions(
                 arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS),
@@ -745,6 +987,14 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Android; retained for runtime permission result compatibility")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == wifiCameraRequest) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            val shouldScan = wifiScanRequested
+            wifiScanRequested = false
+            if (granted && shouldScan) scanWifiOffer()
+            else Toast.makeText(this, R.string.wifi_camera_permission_needed, Toast.LENGTH_LONG).show()
+            return
+        }
         if (requestCode == permissionsRequest) {
             if (hasBasePermissions()) {
                 startBridgeService()

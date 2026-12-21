@@ -1,16 +1,26 @@
 # Android companion (the phone in your bag)
 
-The iPhone app is the front end. This Android app is the other half of the bridge: it keeps the
-connection to the iPhone, reads the phone's contacts, SMS and call history, places calls and sends
-messages through the phone's own SIMs, and relays the cellular call audio.
+This Android companion supports the existing Bluetooth workflow with the native iPhone app and the
+new QR-signaled, direct Wi-Fi pairing flow with the iPhone PWA. The current Wi-Fi milestone establishes
+an authenticated encrypted link only; it does not yet sync contacts, SMS, calls or files over Wi-Fi.
+The existing Bluetooth workflows remain available for supported native-app features.
 
 ## What it needs
 
-- Android 10 (API 29) or newer, with Bluetooth LE.
-- The Android home screen shows pairing/connection state, Calls and SMS readiness, and an actionable call-audio capability check. Settings explains permissions, SMS default-app setup, pairing-code reset, and locally received files.
-- Required permissions are explained before the system prompt: nearby devices (Bluetooth on Android 12+), contacts, call log, and phone state. Phone-call control and microphone access are separate optional grants; notification permission is optional.
+- Android 10 (API 29) or newer. Wi-Fi pairing needs both phones on the same reachable Wi-Fi network and camera access when scanning the iPhone offer. Bluetooth LE is optional and used only for the legacy native-iPhone workflow.
+- The Android home screen puts secure Wi-Fi pairing first and keeps the legacy Bluetooth connection controls available below it. Settings explains permissions, SMS default-app setup, Bluetooth identity reset, and locally received files.
+- Wi-Fi pairing uses HTTPS-capable PWA APIs on iPhone and QR-only offer/answer signaling. It uses direct WebRTC with no STUN/TURN server, relay, or local HTTP endpoint. Android asks for camera access only when scanning; Bluetooth, contacts, call log, and phone-state permissions remain for their existing companion features. Phone-call control and microphone access are separate optional grants; notification permission is optional.
 - The app supports English and Persian, follows the system light/dark setting, and mirrors its layout for Persian RTL.
 - To sync and send SMS it must be the default SMS app, which Settings offers to set up.
+
+## Pair with the iPhone PWA over Wi-Fi
+
+1. Connect both phones to the same trusted Wi-Fi network and open the PWA on the iPhone.
+2. On Android, tap the Wi-Fi pairing QR button. In the PWA, choose Pair over Wi-Fi and scan that one-time QR.
+3. Scan the signed offer QR displayed by the PWA on Android and approve the iPhone identity.
+4. Show Android's signed answer QR and scan it with the PWA. The iPhone reports connected only after the mutual authentication proof succeeds.
+
+The QR exchange carries WebRTC signaling only. PWA data sync and content transfer are outside this pairing milestone; the Bluetooth workflows are unchanged.
 
 ## Build the APK
 

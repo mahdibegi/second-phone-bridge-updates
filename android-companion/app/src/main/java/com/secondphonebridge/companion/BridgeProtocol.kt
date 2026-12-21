@@ -92,13 +92,13 @@ internal object BridgeProtocol {
         return Identity(id, "Android phone", keyPair)
     }
 
-    private fun rawPublicKey(publicKey: PublicKey): ByteArray {
+    internal fun rawPublicKey(publicKey: PublicKey): ByteArray {
         val encoded = publicKey.encoded
         // SubjectPublicKeyInfo for P-256 ends with the 65-byte uncompressed point.
         return encoded.copyOfRange(encoded.size - 65, encoded.size)
     }
 
-    private fun publicKeyFromRaw(raw: ByteArray): PublicKey {
+    internal fun publicKeyFromRaw(raw: ByteArray): PublicKey {
         require(raw.size == 65 && raw[0] == 0x04.toByte()) { "Unsupported public key" }
         val parameters = AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }
         val spec = parameters.getParameterSpec(ECParameterSpec::class.java)

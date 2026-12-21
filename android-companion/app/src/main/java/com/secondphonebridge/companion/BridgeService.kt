@@ -34,24 +34,49 @@ import java.util.UUID
 class BridgeService : Service() {
     lateinit var bridge: BridgePeripheral
         private set
+    // internal: the endpoint type is internal to this module, so it cannot appear in the
+    // public surface of this service.
+    internal lateinit var wifi: WifiPeerEndpoint
+        private set
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Waiting for iPhone connection"))
         bridge = BridgePeripheral(this)
+        wifi = WifiPeerEndpoint(this, BridgeProtocol.loadOrCreateIdentity(applicationContext))
         current = this
         bridge.start()
+        updateWifiStatus("Ready for a fresh secure Wi-Fi pairing QR", false)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_WIFI_START_PAIRING -> wifi.startPairing()
+            ACTION_WIFI_CANCEL_PAIRING -> wifi.cancelPairing()
+            ACTION_WIFI_DISCONNECT -> wifi.disconnect()
+            ACTION_WIFI_FORGET -> wifi.forgetClient()
+        }
+        return START_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        wifi.stop()
         bridge.stop()
         if (current === this) current = null
         super.onDestroy()
+    }
+
+    fun updateWifiStatus(message: String, connected: Boolean, qrPayload: String? = null) {
+        val preferences = getSharedPreferences("bridge.wifi.ui", MODE_PRIVATE)
+        preferences.edit().putString("message", message).putBoolean("connected", connected).apply()
+        val broadcast = Intent(ACTION_WIFI_STATUS).setPackage(packageName)
+            .putExtra("message", message)
+            .putExtra("connected", connected)
+        if (qrPayload != null) broadcast.putExtra("qrPayload", qrPayload)
+        sendBroadcast(broadcast)
     }
 
     fun updateStatus(message: String) {
@@ -103,6 +128,11 @@ class BridgeService : Service() {
 
     companion object {
         const val ACTION_STATUS = "com.secondphonebridge.companion.STATUS"
+        const val ACTION_WIFI_STATUS = "com.secondphonebridge.companion.WIFI_STATUS"
+        const val ACTION_WIFI_START_PAIRING = "com.secondphonebridge.companion.WIFI_START_PAIRING"
+        const val ACTION_WIFI_CANCEL_PAIRING = "com.secondphonebridge.companion.WIFI_CANCEL_PAIRING"
+        const val ACTION_WIFI_DISCONNECT = "com.secondphonebridge.companion.WIFI_DISCONNECT"
+        const val ACTION_WIFI_FORGET = "com.secondphonebridge.companion.WIFI_FORGET"
         private const val CHANNEL_ID = "bridge_connection"
         private const val NOTIFICATION_ID = 7821
         @Volatile var current: BridgeService? = null
