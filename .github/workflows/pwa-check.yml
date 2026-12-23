@@ -1,0 +1,53 @@
+name: PWA checks
+
+on:
+  push:
+    paths:
+      - "index.html"
+      - "app-data.js"
+      - "app.js"
+      - "shell-copy.js"
+      - "wifi-copy.js"
+      - "wifi-transport.js"
+      - "vendor/**"
+      - "app.css"
+      - "manifest.webmanifest"
+      - "sw.js"
+      - "icons/**"
+      - "tests/pwa-smoke.test.js"
+      - ".github/workflows/pwa-check.yml"
+  pull_request:
+    paths:
+      - "index.html"
+      - "app-data.js"
+      - "app.js"
+      - "shell-copy.js"
+      - "wifi-copy.js"
+      - "wifi-transport.js"
+      - "vendor/**"
+      - "app.css"
+      - "manifest.webmanifest"
+      - "sw.js"
+      - "icons/**"
+      - "tests/pwa-smoke.test.js"
+      - ".github/workflows/pwa-check.yml"
+  workflow_dispatch:
+
+jobs:
+  static-pwa-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check JavaScript syntax
+        run: |
+          node --check app-data.js
+          node --check app.js
+          node --check shell-copy.js
+          node --check wifi-copy.js
+          node --check wifi-transport.js
+          node --check sw.js
+      - name: Check manifest and shell assets
+        run: node --test tests/pwa-smoke.test.js

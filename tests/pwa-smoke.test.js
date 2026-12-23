@@ -33,12 +33,58 @@ test("HTML links the PWA assets and provides accessible app navigation roots", (
   assert.match(html, /src="\.\/vendor\/jsQR\.js"/);
   assert.match(html, /src="\.\/vendor\/qrcode\.js"/);
   assert.match(html, /src="\.\/wifi-copy\.js"/);
+  assert.match(html, /src="\.\/shell-copy\.js"/);
   assert.match(html, /src="\.\/wifi-transport\.js"/);
   assert.match(html, /src="\.\/app-data\.js"/);
   assert.match(html, /src="\.\/app\.js"/);
   assert.match(html, /id="app-view"/);
   assert.match(html, /id="tabbar"/);
   assert.match(html, /aria-live="polite"/);
+});
+
+test("every supported language describes the shell status", () => {
+  const shellCopy = require("../shell-copy.js");
+  assert.deepEqual(Object.keys(shellCopy).sort(), data.languages.map((item) => item.code).sort());
+  const keys = Object.keys(shellCopy.en).sort();
+  for (const key of ["shellOnline", "shellOffline", "shellStandalone", "shellBrowser", "shellOfflineNote", "shellUpdateReady", "shellUpdateNow", "shellInsecure"]) {
+    assert.ok(keys.includes(key), `shell copy is missing ${key}`);
+  }
+  for (const language of data.languages) {
+    assert.deepEqual(Object.keys(shellCopy[language.code]).sort(), keys, `${language.code} shell copy is incomplete`);
+  }
+});
+
+test("the shell reports connectivity, install mode and updates truthfully", () => {
+  const app = read("app.js");
+  // Online/offline comes from the platform events, never from the pairing state.
+  assert.match(app, /addEventListener\("online"/);
+  assert.match(app, /addEventListener\("offline"/);
+  assert.match(app, /navigator\.onLine !== false/);
+  // Installed versus browser tab is read from display-mode and the iOS standalone flag.
+  assert.match(app, /display-mode: standalone/);
+  assert.match(app, /navigator\.standalone === true/);
+  // A waiting worker is surfaced and only swapped when the user reloads.
+  assert.match(app, /registration\.waiting/);
+  assert.match(app, /type: "SKIP_WAITING"/);
+  assert.match(app, /addEventListener\("controllerchange"/);
+  assert.ok(app.indexOf("shell.updateReady = true") < app.indexOf('addEventListener("controllerchange"'), "an update is offered before it is applied");
+});
+
+test("the offline shell waits for the user before replacing the running version", () => {
+  const worker = read("sw.js");
+  const install = worker.slice(worker.indexOf('addEventListener("install"'), worker.indexOf('addEventListener("activate"'));
+  assert.ok(install.length > 0, "expected an install handler");
+  assert.doesNotMatch(install, /skipWaiting\(\)/, "a new shell must not take over during install");
+  assert.match(worker, /event\.data\.type === "SKIP_WAITING"/);
+  assert.ok(read("sw.js").includes("./shell-copy.js"), "the shell copy must be precached");
+});
+
+test("an insecure origin is reported instead of pretending the app is installable", () => {
+  const app = read("app.js");
+  assert.match(app, /window\.isSecureContext === true/);
+  assert.match(app, /t\("shellInsecure"\)/);
+  const worker = read("sw.js");
+  assert.match(worker, /url\.origin !== self\.location\.origin/);
 });
 
 test("every supported language has the same complete workflow copy", () => {

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f4f6fa">
+  <meta name="description" content="PhoneBridge connects iPhone and Android directly over Wi-Fi using one-time QR signaling and an authenticated encrypted WebRTC data channel.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="PhoneBridge">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/phone-bridge-1024.png">
+  <link rel="icon" href="./icons/phone-bridge-1024.png" type="image/png">
+  <link rel="stylesheet" href="./app.css">
+  <title>PhoneBridge</title>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="PhoneBridge home" data-action="go-tab" data-tab="home">
+        <img class="brand-icon" src="./icons/phone-bridge-1024.png" alt="" width="40" height="40">
+        <span class="brand-copy">
+          <span class="brand-name">PhoneBridge</span>
+          <span class="brand-caption" id="brand-caption">Your phones, together</span>
+        </span>
+      </a>
+      <span id="mode-badge" class="mode-badge">PWA</span>
+      <button id="header-search" class="icon-button" type="button" data-action="go-search" aria-label="Search" title="Search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.7"></circle><path d="m16 16 4.7 4.7"></path></svg>
+      </button>
+    </header>
+
+    <main id="app-view" class="main-content" tabindex="-1"></main>
+    <nav id="tabbar" class="bottom-nav" aria-label="Main navigation"></nav>
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+    <noscript><p class="noscript">PhoneBridge needs JavaScript to show its app screens. No phone is connected.</p></noscript>
+  </div>
+  <script src="./vendor/jsQR.js" defer></script>
+  <script src="./vendor/qrcode.js" defer></script>
+  <script src="./wifi-copy.js" defer></script>
+  <script src="./shell-copy.js" defer></script>
+  <script src="./app-data.js" defer></script>
+  <script src="./wifi-transport.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

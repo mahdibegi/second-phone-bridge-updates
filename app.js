@@ -6,6 +6,8 @@
   const LANGUAGES = DATA.languages;
   const strings = DATA.strings;
   const wifiCopy = window.PhoneBridgeWifiCopy || {};
+  const shellCopy = window.PhoneBridgeShellCopy || {};
+  const SHELL_VERSION = "1.3";
   const wifiApi = window.PhoneBridgeWifi;
   const appView = document.getElementById("app-view");
   const tabbar = document.getElementById("tabbar");
@@ -117,6 +119,18 @@
   const wifiRestore = wifiTransport ? wifiTransport.restore() : Promise.resolve(null);
   let toastTimer = 0;
   let installPrompt = null;
+  // Truthful shell state. Every field here is read from the platform, never assumed.
+  const shell = {
+    online: navigator.onLine !== false,
+    standalone: (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true,
+    secure: window.isSecureContext === true,
+    supported: "serviceWorker" in navigator,
+    cached: false,
+    updateReady: false,
+    updating: false
+  };
+  let swRegistration = null;
+  let reloadingForUpdate = false;
   let lastFocusedKey = null;
   let lastSelection = null;
 
@@ -137,7 +151,8 @@
   function t(key) {
     const language = strings[state.language] || strings.en;
     const localizedWifi = wifiCopy[state.language] || {};
-    return localizedWifi[key] || language[key] || (wifiCopy.en || {})[key] || strings.en[key] || key;
+    const localizedShell = shellCopy[state.language] || {};
+    return localizedShell[key] || localizedWifi[key] || language[key] || (shellCopy.en || {})[key] || (wifiCopy.en || {})[key] || strings.en[key] || key;
   }
 
   function locale() {
@@ -315,6 +330,30 @@
       '</div></section>';
   }
 
+  function offlineBanner() {
+    if (shell.online) return "";
+    return '<aside class="notice-card" role="status"><span aria-hidden="true">!</span><p>' + esc(t("shellOfflineNote")) + '</p></aside>';
+  }
+
+  function shellCard() {
+    const rows = [];
+    rows.push('<div class="shell-line"><span class="status-pill ' + (shell.online ? "connected" : "disconnected") + '"><span class="status-dot" aria-hidden="true"></span>' + esc(shell.online ? t("shellOnline") : t("shellOffline")) + '</span><span class="shell-line-copy">' + esc(t("shellChecked")) + '</span></div>');
+    rows.push('<div class="shell-line"><span class="status-pill ' + (shell.standalone ? "connected" : "") + '"><span class="status-dot" aria-hidden="true"></span>' + esc(shell.standalone ? t("shellStandalone") : t("shellBrowser")) + '</span></div>');
+    if (!shell.secure) {
+      rows.push('<p class="shell-warning">' + esc(t("shellInsecure")) + '</p>');
+    } else if (!shell.supported) {
+      rows.push('<p class="shell-warning">' + esc(t("shellUnsupported")) + '</p>');
+    } else {
+      rows.push('<p class="muted-note">' + esc(shell.cached ? t("shellCached") : t("shellNotCached")) + '</p>');
+    }
+    if (shell.updateReady) {
+      rows.push('<div class="shell-update"><strong>' + esc(t("shellUpdateReady")) + '</strong><p>' + esc(t("shellUpdateCopy")) + '</p><button type="button" class="button button-primary" data-action="shell-update"' + (shell.updating ? " disabled" : "") + '>' + esc(shell.updating ? t("shellUpdating") : t("shellUpdateNow")) + '</button></div>');
+    } else if (shell.supported && shell.secure) {
+      rows.push('<p class="muted-note">' + esc(t("shellUpToDate")) + ' · ' + esc(t("shellVersion").replace("{version}", SHELL_VERSION)) + '</p>');
+    }
+    return '<div class="settings-card shell-card">' + rows.join("") + '</div>';
+  }
+
   function installCard() {
     const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
     if (standalone) return "";
@@ -343,7 +382,7 @@
       : emptyState(state.sampleMode ? t("emptyMessages") : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
 
     return '<section class="home-hero"><p class="eyebrow">' + esc(state.sampleMode ? t("sampleMode") : t("appName")) + '</p><h1>' + esc(t("greeting")) + '</h1><p class="hero-copy">' + esc(t("greetingSub")) + '</p></section>' +
-      connectionCard() + modeNotice() +
+      offlineBanner() + connectionCard() + modeNotice() +
       (state.sampleMode ? '<section class="stats-grid" aria-label="' + esc(t("sampleOnly")) + '"><article class="stat-card"><span>' + esc(t("callsCount")) + '</span><strong>' + data.calls.length + '</strong></article><article class="stat-card"><span>' + esc(t("messagesCount")) + '</span><strong>' + data.conversations.length + '</strong></article><article class="stat-card"><span>' + esc(t("contactsCount")) + '</span><strong>' + data.contacts.length + '</strong></article></section>' : '') +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("quickSearch")) + '</h2></div><div class="quick-actions"><button class="quick-action" type="button" data-action="go-search">' + icon("search", 20) + '<span>' + esc(t("search")) + '</span></button><button class="quick-action" type="button" data-action="go-call-log">' + icon("list", 20) + '<span>' + esc(t("callLog")) + '</span></button></div></section>' +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("recentCalls")) + '</h2><button class="text-button" type="button" data-action="go-tab" data-tab="calls">' + esc(t("seeAll")) + '</button></div>' + recentCalls + '</section>' +
@@ -539,14 +578,15 @@
       : (state.recentSearches.length
         ? '<p class="muted-note">' + esc(t("noCopiedData")) + '</p><button class="button button-secondary button-wide" type="button" data-action="clear-searches">' + esc(t("recentSearches")) + ' · ' + esc(t("clear")) + '</button>'
         : '<p class="muted-note">' + esc(t("noCopiedData")) + '</p>');
-    return pageHeading(t("settings"), t("tagline")) + modeNotice() +
+    return pageHeading(t("settings"), t("tagline")) + modeNotice() + offlineBanner() +
       '<section class="settings-section"><h2>' + esc(t("connection")) + '</h2>' + connectionCard() + '</section>' +
+      '<section class="settings-section"><h2>' + esc(t("shellStatus")) + '</h2>' + shellCard() + '</section>' +
       '<section class="settings-section"><h2>' + esc(t("language")) + '</h2><div class="settings-card"><label class="setting-line" for="language-select"><span>' + icon("info", 18) + '<strong>' + esc(t("language")) + '</strong></span><select id="language-select" data-change="language">' + languageOptions + '</select></label></div></section>' +
       '<section class="settings-section"><h2>' + esc(t("appearance")) + '</h2><div class="settings-card"><label class="setting-line" for="theme-select"><span>' + icon(state.theme === "dark" ? "moon" : "sun", 18) + '<strong>' + esc(t("appearance")) + '</strong></span><select id="theme-select" data-change="theme">' + themes + '</select></label></div></section>' +
       '<section class="settings-section"><h2>' + esc(t("localData")) + '</h2><div class="settings-card"><p>' + esc(t("localDataCopy")) + '</p>' + dataControl + modeButton + '</div></section>' +
       '<section class="settings-section"><h2>' + esc(t("privacy")) + '</h2><div class="settings-card"><p>' + esc(t("privacyCopy")) + '</p></div></section>' +
       '<section class="settings-section"><h2>' + esc(t("platformLimits")) + '</h2><div class="settings-card limit-list"><p>' + esc(t("pairingLimit")) + '</p><p>' + esc(t("smsLimit")) + '</p><p>' + esc(t("callLimit")) + '</p><p>' + esc(t("notifyLimit")) + '</p><p>' + esc(t("filesLimit")) + '</p><p>' + esc(t("audioLimit")) + '</p><p>' + esc(t("storageLimit")) + '</p></div></section>' +
-      '<footer class="settings-footer"><span>' + esc(t("about")) + '</span><span>1.0 · PWA</span></footer>' + installCard();
+      '<footer class="settings-footer"><span>' + esc(t("about")) + '</span><span>' + esc(t("shellVersion").replace("{version}", SHELL_VERSION)) + '</span></footer>' + installCard();
   }
 
   function activeTabFor(name) {
@@ -930,6 +970,15 @@
         showToast(t("clearDemoDone"));
       }
     }
+    else if (action === "shell-update") {
+      if (!shell.updateReady || !swRegistration || !swRegistration.waiting) {
+        showToast(t("shellUpToDate"));
+      } else {
+        shell.updating = true;
+        render();
+        swRegistration.waiting.postMessage({ type: "SKIP_WAITING" });
+      }
+    }
     else if (action === "install") {
       if (installPrompt) {
         installPrompt.prompt();
@@ -1027,8 +1076,53 @@
   });
 
   if ("serviceWorker" in navigator && window.isSecureContext) {
-    navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(function () {});
+    navigator.serviceWorker.register("./sw.js", { scope: "./" }).then(function (registration) {
+      swRegistration = registration;
+      // A worker that already finished installing while the page was closed is waiting here.
+      if (registration.waiting) {
+        shell.updateReady = true;
+        render();
+      }
+      registration.addEventListener("updatefound", function () {
+        const installing = registration.installing;
+        if (!installing) return;
+        installing.addEventListener("statechange", function () {
+          // Only an update of an already-controlled shell is an update the user can choose.
+          if (installing.state === "installed" && navigator.serviceWorker.controller) {
+            shell.updateReady = true;
+            render();
+          }
+        });
+      });
+      return registration.update().catch(function () {});
+    }).catch(function () {});
+    // The page reloads only after the user asked for the update and the new worker took over.
+    navigator.serviceWorker.addEventListener("controllerchange", function () {
+      if (reloadingForUpdate || !shell.updating) return;
+      reloadingForUpdate = true;
+      window.location.reload();
+    });
+    caches.match("./index.html").then(function (hit) {
+      shell.cached = !!hit;
+      render();
+    }).catch(function () {});
   }
+
+  window.addEventListener("online", function () { shell.online = true; render(); });
+  window.addEventListener("offline", function () { shell.online = false; render(); });
+  const standaloneQuery = window.matchMedia ? window.matchMedia("(display-mode: standalone)") : null;
+  if (standaloneQuery) {
+    const syncStandalone = function () {
+      const next = standaloneQuery.matches || navigator.standalone === true;
+      if (next !== shell.standalone) { shell.standalone = next; render(); }
+    };
+    if (standaloneQuery.addEventListener) standaloneQuery.addEventListener("change", syncStandalone);
+    else if (standaloneQuery.addListener) standaloneQuery.addListener(syncStandalone);
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState !== "visible" || !swRegistration) return;
+    swRegistration.update().catch(function () {});
+  });
 
   render();
 })();
