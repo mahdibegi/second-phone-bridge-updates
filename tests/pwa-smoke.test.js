@@ -31,7 +31,6 @@ test("HTML links the PWA assets and provides accessible app navigation roots", (
   assert.match(html, /viewport-fit=cover/);
   assert.match(html, /apple-mobile-web-app-capable/);
   assert.match(html, /src="\.\/vendor\/jsQR\.js"/);
-  assert.match(html, /src="\.\/vendor\/qrcode\.js"/);
   assert.match(html, /src="\.\/wifi-copy\.js"/);
   assert.match(html, /src="\.\/shell-copy\.js"/);
   assert.match(html, /src="\.\/wifi-transport\.js"/);
@@ -127,6 +126,23 @@ test("direct Wi-Fi transport authenticates before reporting connected and config
   assert.match(transport, /AES-GCM/);
   assert.match(transport, /ECDH/);
   assert.match(transport, /iceTransportPolicy: "all"/);
+  assert.match(transport, /\/api\/v1\/rooms/);
+  assert.match(transport, /verifyPairingQr/);
+  assert.match(transport, /deleteRoom/);
+});
+
+test("signaling server stores only short-lived signed handshakes and serves the static app", () => {
+  const server = read("server.js");
+  assert.match(server, /ROOM_TTL_SECONDS = 150/);
+  assert.match(server, /offerFetched/);
+  assert.match(server, /answerFetched/);
+  assert.match(server, /KEEPTTL/);
+  assert.match(server, /validatePairing/);
+  assert.match(server, /validateSignal/);
+  assert.match(server, /tokenHash/);
+  assert.match(server, /UPSTASH_REDIS_REST_URL/);
+  assert.match(server, /UPSTASH_REDIS_REST_TOKEN/);
+  assert.match(server, /0\.0\.0\.0/);
 });
 
 test("QR signaling compression round-trips the one-time offer payload", async () => {
@@ -137,24 +153,19 @@ test("QR signaling compression round-trips the one-time offer payload", async ()
   assert.equal(wifiProtocol.fromBase64url(wifiProtocol.base64url(new Uint8Array([0, 1, 254, 255]))).join(","), "0,1,254,255");
 });
 
-test("pairing expiry is judged by each phone's own clock, never across devices", () => {
+test("pairing expiry is judged by Android's clock and the service uses server-side TTL", () => {
   const transport = read("wifi-transport.js");
-  const offer = transport.slice(transport.indexOf("async createOffer"), transport.indexOf("waitForIce("));
-  assert.ok(offer.length > 0, "expected createOffer");
-  assert.doesNotMatch(offer, /android\.expiresAt\s*<=\s*Date\.now\(\)/, "the iPhone clock must not reject the Android QR");
-  assert.doesNotMatch(offer, /Math\.min\(android\.expiresAt/, "the offer must not inherit the Android clock");
-  const answerStart = transport.indexOf("async acceptAnswer");
-  const answer = transport.slice(answerStart, transport.indexOf("attachChannel(channel)", answerStart));
-  assert.ok(answer.length > 0, "expected acceptAnswer");
-  assert.doesNotMatch(answer, /answer\.expiresAt\s*<=\s*now/, "the iPhone clock must not reject the Android answer");
+  assert.match(transport, /verifyPairingQr/);
+  assert.doesNotMatch(transport, /android\.expiresAt\s*<=\s*Date\.now\(\)/, "the iPhone clock must not reject the Android QR");
   const endpoint = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
+  assert.match(endpoint, /PAIRING_TTL_MS = 120_000L/);
   assert.doesNotMatch(endpoint, /offer\.optLong\("expiresAt"\)\s+in/, "Android must not compare the iPhone timestamp with its own clock");
 });
 
 test("every modal dialog is attached before it is shown", () => {
   // WebKit throws "Element is not connected" for showModal() on a detached <dialog>, which left
   // the PWA camera scan unable to ever open.
-  const sources = [read("app.js"), read("wifi-transport.js")];
+  const sources = [read("app.js")];
   for (const source of sources) {
     const showIndex = source.indexOf(".showModal()");
     assert.ok(showIndex > 0, "expected a modal dialog");
@@ -168,7 +179,7 @@ test("every modal dialog is attached before it is shown", () => {
 
 test("offline shell caches every workflow asset and excludes API paths", () => {
   const worker = read("sw.js");
-  for (const pathName of ["./index.html", "./app.css", "./app.js", "./app-data.js", "./wifi-copy.js", "./wifi-transport.js", "./vendor/jsQR.js", "./vendor/qrcode.js", "./manifest.webmanifest", "./icons/phone-bridge-1024.png"]) {
+  for (const pathName of ["./index.html", "./app.css", "./app.js", "./app-data.js", "./wifi-copy.js", "./wifi-transport.js", "./vendor/jsQR.js", "./manifest.webmanifest", "./icons/phone-bridge-1024.png"]) {
     assert.ok(worker.includes(pathName), `Missing precached shell path ${pathName}`);
   }
   assert.match(worker, /url\.pathname\.includes\("\/api\/"\)/);
@@ -183,4 +194,34 @@ test("styles account for iPhone safe areas, RTL, accessibility and small screens
   assert.match(css, /focus-visible/);
   assert.match(css, /dir="rtl"/);
   assert.match(css, /max-width: 360px/);
+});
+
+
+
+test("Wi-Fi pairing scans one Android QR on iPhone and removes the Android scanner flow", () => {
+  const app = read("app.js");
+  assert.match(app, /const pairingQr = await scanWifiQr/);
+  assert.match(app, /window\.confirm\(t\("wifiConfirmDevice"\)/);
+  assert.match(app, /createOffer\(pairingQr, true\)/);
+  assert.doesNotMatch(app, /scanWifiQr\(t\("wifiAnswerTitle"/);
+  assert.equal("wifiOfferReady" in wifiCopy.en, false);
+  assert.equal("wifiConsent" in wifiCopy.en, false);
+
+  const endpoint = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
+  assert.match(endpoint, /private const val PROTOCOL = "PhoneBridge\.WebRTC\.v1"/);
+  assert.match(endpoint, /PAIRING_TTL_MS = 120_000L/);
+  assert.match(endpoint, /signalRequest\(pairing, "offer", "GET"\)/);
+  assert.match(endpoint, /signalRequest\(pairing, "answer", "POST"/);
+  assert.match(endpoint, /PeerConnection\.RTCConfiguration\(emptyList\(\)\)/);
+  assert.doesNotMatch(endpoint, /publishAnswerQr|IntentIntegrator|approvalForCurrentOffer/);
+
+  const androidBuild = read(path.join("android-companion", "app", "build.gradle.kts"));
+  assert.match(androidBuild, /https:\/\/second-phone-bridge-oanz--preview\.freemilk\.app\/api\/v1/);
+  assert.match(androidBuild, /buildConfigField\("String", "SIGNALING_BASE_URL"/);
+
+  const manifest = read(path.join("android-companion", "app", "src", "main", "AndroidManifest.xml"));
+  assert.doesNotMatch(manifest, /android\.permission\.CAMERA|WifiQrScannerActivity/);
+  const androidCopy = read(path.join("android-companion", "app", "src", "main", "res", "values", "strings.xml"));
+  assert.match(androidCopy, /scan it once and confirm this Android name and key fingerprint/);
+  assert.doesNotMatch(androidCopy, /scan the offer shown by the iPhone|answer QR/i);
 });

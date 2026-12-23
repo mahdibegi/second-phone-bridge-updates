@@ -9,12 +9,20 @@ on:
       - "shell-copy.js"
       - "wifi-copy.js"
       - "wifi-transport.js"
+      - "server.js"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "README-PWA.md"
       - "vendor/**"
       - "app.css"
       - "manifest.webmanifest"
       - "sw.js"
       - "icons/**"
       - "tests/pwa-smoke.test.js"
+      - "tests/signaling-server.test.js"
+      - "android-companion/app/build.gradle.kts"
+      - "android-companion/app/src/main/java/com/secondphonebridge/companion/WifiPeerEndpoint.kt"
+      - "android-companion/app/src/main/AndroidManifest.xml"
       - ".github/workflows/pwa-check.yml"
   pull_request:
     paths:
@@ -24,12 +32,20 @@ on:
       - "shell-copy.js"
       - "wifi-copy.js"
       - "wifi-transport.js"
+      - "server.js"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "README-PWA.md"
       - "vendor/**"
       - "app.css"
       - "manifest.webmanifest"
       - "sw.js"
       - "icons/**"
       - "tests/pwa-smoke.test.js"
+      - "tests/signaling-server.test.js"
+      - "android-companion/app/build.gradle.kts"
+      - "android-companion/app/src/main/java/com/secondphonebridge/companion/WifiPeerEndpoint.kt"
+      - "android-companion/app/src/main/AndroidManifest.xml"
       - ".github/workflows/pwa-check.yml"
   workflow_dispatch:
 
@@ -48,6 +64,7 @@ jobs:
           node --check shell-copy.js
           node --check wifi-copy.js
           node --check wifi-transport.js
+          node --check server.js
           node --check sw.js
-      - name: Check manifest and shell assets
-        run: node --test tests/pwa-smoke.test.js
+      - name: Check manifest, shell assets and signaling service
+        run: node --test tests/pwa-smoke.test.js tests/signaling-server.test.js

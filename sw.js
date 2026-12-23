@@ -1,7 +1,7 @@
 "use strict";
 
 const CACHE_PREFIX = "phonebridge-pwa-shell-";
-const CACHE_NAME = `${CACHE_PREFIX}v1.4.0`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.5.0`;
 const SHELL_URLS = [
   "./",
   "./index.html",
@@ -12,7 +12,6 @@ const SHELL_URLS = [
   "./wifi-copy.js",
   "./wifi-transport.js",
   "./vendor/jsQR.js",
-  "./vendor/qrcode.js",
   "./manifest.webmanifest",
   "./icons/phone-bridge-1024.png",
   "./sample-preview.html"

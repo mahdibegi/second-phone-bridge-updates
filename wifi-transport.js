@@ -131,6 +131,10 @@
     return utf8([APP_PROTOCOL, kind, pairingId, token, androidKey, clientKey, clientAgreeKey, String(expiresAt), clientName, sdpHash].join("|"));
   }
 
+  function makePairingSignatureBytes(pairing) {
+    return utf8([APP_PROTOCOL, "pair", pairing.pairingId, pairing.token, pairing.androidKey, String(pairing.expiresAt), pairing.deviceName, pairing.signalUrl].join("|"));
+  }
+
   async function hmac(keyBytes, message) {
     const key = await root.crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
     return new Uint8Array(await root.crypto.subtle.sign("HMAC", key, message));
@@ -141,73 +145,6 @@
     let different = 0;
     for (let index = 0; index < first.length; index += 1) different |= first[index] ^ second[index];
     return different === 0;
-  }
-
-  async function streamToQrText(text, title, help, buttons) {
-    const dialog = root.document.createElement("dialog");
-    dialog.className = "wifi-dialog wifi-signal-dialog";
-    dialog.setAttribute("aria-labelledby", "wifi-dialog-title");
-    dialog.innerHTML = '<form method="dialog" class="wifi-dialog-card"><div class="wifi-dialog-head"><div><p class="eyebrow">PhoneBridge · Wi-Fi</p><h2 id="wifi-dialog-title"></h2></div><button class="wifi-close" type="button" aria-label="Cancel">×</button></div><p class="wifi-dialog-copy"></p><div class="wifi-qr" aria-label="Pairing QR code"></div><p class="wifi-dialog-status" role="status" aria-live="polite"></p><div class="wifi-dialog-actions"></div></form>';
-    dialog.querySelector("h2").textContent = title;
-    dialog.querySelector(".wifi-dialog-copy").textContent = help;
-    const qr = dialog.querySelector(".wifi-qr");
-    const status = dialog.querySelector(".wifi-dialog-status");
-    const actions = dialog.querySelector(".wifi-dialog-actions");
-    root.document.body.appendChild(dialog);
-    if (typeof root.QRCode !== "function") {
-      dialog.remove();
-      throw new Error("The bundled QR creator did not load");
-    }
-    try {
-      new root.QRCode(qr, {
-        text: text,
-        width: 256,
-        height: 256,
-        colorDark: "#10151e",
-        colorLight: "#ffffff",
-        correctLevel: root.QRCode.CorrectLevel.L
-      });
-    } catch (error) {
-      dialog.remove();
-      throw new Error("Could not render the pairing QR: " + (error.message || "QR payload is too large"));
-    }
-    const finish = () => {
-      if (dialog.open) dialog.close();
-      dialog.remove();
-    };
-    dialog.addEventListener("close", () => dialog.remove(), { once: true });
-    const closeButton = dialog.querySelector(".wifi-close");
-    closeButton.setAttribute("aria-label", buttons.find((button) => button.label)?.label || "Cancel");
-    closeButton.addEventListener("click", () => {
-      const closeAction = buttons.find((button) => button.onClose);
-      if (closeAction) closeAction.onClose();
-      finish();
-    });
-    buttons.forEach((button) => {
-      const element = root.document.createElement("button");
-      element.type = "button";
-      element.className = "button " + (button.primary ? "button-primary" : "button-secondary");
-      element.textContent = button.label;
-      element.addEventListener("click", async () => {
-        element.disabled = true;
-        try {
-          const keepDisabled = button.action ? await button.action({ dialog, status, finish }) : false;
-          if (keepDisabled !== false) element.disabled = false;
-        } catch (error) {
-          element.disabled = false;
-          status.textContent = error && error.message ? error.message : "Could not continue";
-        }
-      });
-      actions.appendChild(element);
-    });
-    dialog.addEventListener("cancel", (event) => {
-      event.preventDefault();
-      const closeAction = buttons.find((button) => button.onClose);
-      if (closeAction) closeAction.onClose();
-      finish();
-    });
-    dialog.showModal();
-    return { dialog, status, finish };
   }
 
   class WifiTransport {
@@ -227,6 +164,8 @@
       this.disconnectTimer = 0;
       this.revokeWaiter = null;
       this.startingAuth = false;
+      this.signalAbort = null;
+      this.cancelled = false;
       this.sendQueue = Promise.resolve();
       this.receiveQueue = Promise.resolve();
       this.fileTransfer = null;
@@ -299,26 +238,75 @@
       return this.identity;
     }
 
-    async createOffer(pairingQr) {
+    async verifyPairingQr(pairingQr) {
       this.assertPlatform();
       let android;
       try { android = JSON.parse(pairingQr); } catch (_) { throw new Error("The scanned QR is not a PhoneBridge Wi-Fi pairing code"); }
       if (!android || android.v !== VERSION || android.kind !== "spb-wifi-pair" || typeof android.pairingId !== "string" ||
-          typeof android.deviceName !== "string" || typeof android.token !== "string" || typeof android.androidKey !== "string" ||
-          !Number.isSafeInteger(android.expiresAt)) throw new Error("This is not a valid PhoneBridge Wi-Fi pairing QR");
+          !/^[a-f0-9]{16}$/i.test(android.pairingId) || typeof android.deviceName !== "string" || !android.deviceName ||
+          typeof android.token !== "string" || typeof android.androidKey !== "string" || typeof android.signalUrl !== "string" ||
+          typeof android.signature !== "string" || !Number.isSafeInteger(android.expiresAt)) throw new Error("This is not a valid PhoneBridge Wi-Fi pairing QR");
       const tokenBytes = fromBase64url(android.token);
       const androidKeyBytes = fromBase64url(android.androidKey);
       if (tokenBytes.length !== 32 || androidKeyBytes.length !== 65 || androidKeyBytes[0] !== 4) throw new Error("The pairing QR contains invalid key material");
-      // The Android phone owns the one-time token and enforces its lifetime by its own clock.
-      // Comparing its absolute expiry with this phone's clock would reject a QR made seconds ago
-      // whenever the two devices' clocks disagree, so freshness is checked on Android instead.
+      let signalUrl;
+      try { signalUrl = new URL(android.signalUrl); } catch (_) { throw new Error("The pairing QR has an invalid signaling address"); }
+      const expectedSignalUrl = new URL("/api/v1", root.location.origin).href;
+      if (signalUrl.protocol !== "https:" || signalUrl.origin !== root.location.origin || signalUrl.href.replace(/\/$/, "") !== expectedSignalUrl.replace(/\/$/, "") || signalUrl.username || signalUrl.password || signalUrl.search || signalUrl.hash) {
+        throw new Error("This QR does not use the signaling service for this PhoneBridge site");
+      }
+      const androidSigningKey = await root.crypto.subtle.importKey("raw", androidKeyBytes, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+      const pairingBytes = makePairingSignatureBytes(android);
+      const verified = await root.crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, androidSigningKey, fromBase64url(android.signature), pairingBytes);
+      if (!verified) throw new Error("The Android pairing QR signature is invalid");
+      const fingerprint = base64url(new Uint8Array(await root.crypto.subtle.digest("SHA-256", androidKeyBytes)).slice(0, 6)).toUpperCase();
+      android.fingerprint = fingerprint;
+      return android;
+    }
 
+    async signalingRequest(android, stage, method, body) {
+      const base = new URL(android.signalUrl);
+      const url = base.origin + base.pathname.replace(/\/$/, "") + "/rooms/" + encodeURIComponent(android.pairingId) + "/" + stage;
+      const response = await root.fetch(url, {
+        method: method,
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+        signal: this.signalAbort ? this.signalAbort.signal : undefined,
+        headers: Object.assign({ Authorization: "Bearer " + android.token }, body ? { "Content-Type": "application/json" } : {}),
+        body: body ? JSON.stringify(body) : undefined
+      });
+      if (response.status === 204) return null;
+      let result = {};
+      try { result = await response.json(); } catch (_) { }
+      if (!response.ok) throw new Error(result.error || "The secure signaling service rejected this request");
+      return result;
+    }
+
+    async pollForAnswer(android) {
+      const deadline = Date.now() + 105_000;
+      while (Date.now() < deadline) {
+        if (this.cancelled || !this.session) throw new DOMException("Pairing was cancelled", "AbortError");
+        const result = await this.signalingRequest(android, "answer", "GET");
+        if (result && result.answer) return result.answer;
+        await new Promise((resolve) => root.setTimeout(resolve, 900));
+      }
+      throw new Error("No Android answer arrived before the one-time pairing request expired. Show a fresh QR and retry.");
+    }
+
+    async createOffer(pairingQr, userApproved) {
+      const android = await this.verifyPairingQr(pairingQr);
+      if (userApproved !== true) throw new Error("Confirm the Android identity on the iPhone before pairing");
       this.closeConnection();
+      this.cancelled = false;
+      this.signalAbort = new root.AbortController();
       this.androidQr = android;
       this.pairingToken = android.token;
       this.setPhase("negotiating");
       try {
         const identity = await this.ensureIdentity();
+        const androidKeyBytes = fromBase64url(android.androidKey);
+        const tokenBytes = fromBase64url(android.token);
         const agreementKey = await root.crypto.subtle.importKey("raw", androidKeyBytes, { name: "ECDH", namedCurve: "P-256" }, false, []);
         const sharedSecret = new Uint8Array(await root.crypto.subtle.deriveBits({ name: "ECDH", public: agreementKey }, identity.agreementPrivate, 256));
         const prk = await hmac(tokenBytes, sharedSecret);
@@ -358,10 +346,8 @@
           clientName: clientName,
           expiresAt: expiresAt,
           sdp: sdp,
-          revocations: [],
           signature: signature
         };
-        const qrText = await encodeSignal(payload, "spb-wifi-offer-z");
         this.session = {
           pairingId: android.pairingId,
           token: android.token,
@@ -379,10 +365,13 @@
           androidNonce: "",
           lastPacket: Date.now()
         };
+        await this.signalingRequest(android, "offer", "POST", { pairing: android, offer: payload });
         this.setPhase("offerReady");
-        return qrText;
+        const answer = await this.pollForAnswer(android);
+        await this.acceptAnswer(answer);
+        return true;
       } catch (error) {
-        this.fail(error.message || "Could not create the direct Wi-Fi offer");
+        if (!this.cancelled) this.fail(error.message || "Could not create the direct Wi-Fi offer");
         throw error;
       }
     }
@@ -403,17 +392,14 @@
       });
     }
 
-    async acceptAnswer(answerQr) {
+    async acceptAnswer(answer) {
       if (!this.peer || !this.session || !this.androidQr || !this.identity) throw new Error("Start a fresh pairing from the Android QR first");
-      const answer = await decodeSignal(answerQr);
       const current = this.session;
       if (answer.kind !== "spb-wifi-answer" || answer.pairingId !== current.pairingId || answer.token !== current.token ||
           answer.androidKey !== current.androidKey || answer.clientKey !== current.clientKey || answer.clientAgreeKey !== current.clientAgreeKey) {
-        throw new Error("The answer QR does not match this Android pairing attempt");
+        throw new Error("The Android answer does not match this pairing attempt");
       }
-      if (!Number.isSafeInteger(answer.expiresAt)) {
-        throw new Error("The Android answer QR has an invalid expiry");
-      }
+      if (!Number.isSafeInteger(answer.expiresAt)) throw new Error("The Android answer has an invalid expiry");
       if (typeof answer.sdp !== "string" || !answer.sdp || answer.sdp.length > 48_000) throw new Error("The Android answer is missing or too large");
       if (/\btyp relay\b/i.test(answer.sdp)) throw new Error("A relay candidate was detected; relay connections are not allowed");
       const androidKey = await root.crypto.subtle.importKey("raw", fromBase64url(current.androidKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
@@ -511,6 +497,7 @@
       this.pairedAndroid = { id: "paired-android", pairingId: session.pairingId, androidKey: session.androidKey, deviceName: this.androidQr.deviceName, pairedAt: Date.now() };
       try { await writeRecord(this.pairedAndroid); } catch (_) { /* The live channel remains authenticated; reconnect may require pairing again. */ }
       this.setPhase("connected");
+      this.deleteRoom(this.androidQr);
       this.startHeartbeatMonitor();
     }
 
@@ -568,7 +555,25 @@
       if (state === "failed") this.fail("Direct Wi-Fi ICE negotiation failed. Check that both phones share an unrestricted Wi-Fi network.");
     }
 
+    deleteRoom(android) {
+      if (!android || !root.fetch) return Promise.resolve();
+      const base = new URL(android.signalUrl);
+      const url = base.origin + base.pathname.replace(/\/$/, "") + "/rooms/" + encodeURIComponent(android.pairingId) + "/offer";
+      return root.fetch(url, {
+        method: "DELETE",
+        cache: "no-store",
+        credentials: "omit",
+        keepalive: true,
+        headers: { Authorization: "Bearer " + android.token }
+      }).catch(function () {});
+    }
+
     closeConnection() {
+      const previousAndroid = this.androidQr;
+      this.cancelled = true;
+      if (this.signalAbort) this.signalAbort.abort();
+      this.signalAbort = null;
+      if (previousAndroid) this.deleteRoom(previousAndroid);
       if (this.heartbeatTimer) root.clearInterval(this.heartbeatTimer);
       if (this.disconnectTimer) root.clearTimeout(this.disconnectTimer);
       this.heartbeatTimer = 0;
@@ -639,8 +644,7 @@
       encodeSignal: encodeSignal,
       makeSignatureBytes: makeSignatureBytes,
       equalBytes: equalBytes
-    },
-    renderSignalDialog: streamToQrText
+    }
   };
   root.PhoneBridgeWifi = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

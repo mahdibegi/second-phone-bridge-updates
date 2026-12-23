@@ -7,20 +7,24 @@ The existing Bluetooth workflows remain available for supported native-app featu
 
 ## What it needs
 
-- Android 10 (API 29) or newer. Wi-Fi pairing needs both phones on the same reachable Wi-Fi network and camera access when scanning the iPhone offer. Bluetooth LE is optional and used only for the legacy native-iPhone workflow.
+- Android 10 (API 29) or newer. Wi-Fi pairing needs both phones on the same reachable Wi-Fi network and Android internet access for HTTPS signaling. The iPhone scans the Android QR once; Android does not need camera permission. Bluetooth LE is optional and used only for the legacy native-iPhone workflow.
 - The Android home screen puts secure Wi-Fi pairing first and keeps the legacy Bluetooth connection controls available below it. Settings explains permissions, SMS default-app setup, Bluetooth identity reset, and locally received files.
-- Wi-Fi pairing uses HTTPS-capable PWA APIs on iPhone and QR-only offer/answer signaling. It uses direct WebRTC with no STUN/TURN server, relay, or local HTTP endpoint. Android asks for camera access only when scanning; Bluetooth, contacts, call log, and phone-state permissions remain for their existing companion features. Phone-call control and microphone access are separate optional grants; notification permission is optional.
+- Wi-Fi pairing uses the iPhone camera for one signed Android QR scan, then exchanges signed WebRTC offer/answer data automatically through a same-origin HTTPS signaling service. A short-lived Redis room holds signaling only; the WebRTC data channel is direct and end-to-end encrypted, with no STUN, TURN or payload relay. Bluetooth, contacts, call log, and phone-state permissions remain for their existing companion features. Phone-call control and microphone access are separate optional grants; notification permission is optional.
 - The app supports English and Persian, follows the system light/dark setting, and mirrors its layout for Persian RTL.
 - To sync and send SMS it must be the default SMS app, which Settings offers to set up.
 
 ## Pair with the iPhone PWA over Wi-Fi
 
 1. Connect both phones to the same trusted Wi-Fi network and open the PWA on the iPhone.
-2. On Android, tap the Wi-Fi pairing QR button. In the PWA, choose Pair over Wi-Fi and scan that one-time QR.
-3. Scan the signed offer QR displayed by the PWA on Android and approve the iPhone identity.
-4. Show Android's signed answer QR and scan it with the PWA. The iPhone reports connected only after the mutual authentication proof succeeds.
+2. On Android, tap the Wi-Fi pairing QR button. In the PWA, choose Pair / reconnect and scan that one-time QR.
+3. On the iPhone, verify the Android name and key fingerprint, then approve. Android automatically receives the signed offer and publishes its signed answer through HTTPS; neither phone scans a second QR.
+4. Keep the PWA open while the direct WebRTC connection authenticates. Both phones report connected only after the mutual authentication proof succeeds.
 
-The QR exchange carries WebRTC signaling only. PWA data sync and content transfer are outside this pairing milestone; the Bluetooth workflows are unchanged.
+The HTTPS service carries only signed WebRTC signaling; Redis removes the short-lived room automatically. Phone data and future content transfers are not sent through the signaling service. This pairing milestone establishes the link only; PWA data sync is not enabled, and the Bluetooth workflows are unchanged.
+
+### Signaling service setup
+
+The server must have an Upstash Redis database configured before pairing. Create one at <https://console.upstash.com/redis>, then enter its HTTPS REST URL and Standard REST token as `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in FreeMilk Project Details, and publish again. The Android release currently defaults to the PhoneBridge preview URL; for another PWA deployment, build with `-PspbSignalingBaseUrl=https://your-host.example/api/v1` or set `SPB_SIGNALING_BASE_URL`.
 
 ## Build the APK
 

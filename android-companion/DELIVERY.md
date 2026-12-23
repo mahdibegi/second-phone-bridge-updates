@@ -6,9 +6,10 @@ phone-side work the iPhone cannot — reading contacts, call history and SMS, se
 placing calls on a chosen SIM, relaying call audio, and receiving shared files.
 
 It is a plain `Activity` + `Service` app in Kotlin. No Compose, no Hilt, no Room database: the app
-stores two things — a KeyStore-wrapped identity and the last status text — so a database, an HTTP
-client and a dependency-injection graph would be structure without a purpose. Everything the app
-does is either local Android APIs or the live encrypted peer link.
+stores a KeyStore-wrapped identity and local status/trust state. Wi-Fi pairing uses the PWA's same-origin
+HTTPS signaling API and an expiring Redis room; only signed WebRTC offer/answer data passes through it.
+The authenticated WebRTC data channel stays direct and encrypted, and Bluetooth phone-data traffic
+remains direct between devices.
 
 ## Install
 
@@ -25,8 +26,9 @@ or copy the APK to the phone and open it, allowing installs from that source whe
 **Debug build** (`app-debug.apk`) installs the same package name, so uninstall the release build
 first or install the debug one on a separate device.
 
-**Google Play**: `app-release.aab` is the bundle to upload. Nothing in the app needs a server,
-an account or an interstitial, so it does not require a Play-specific backend.
+**Google Play**: `app-release.aab` is the bundle to upload. The native Bluetooth workflow needs no
+backend. The PWA's Wi-Fi pairing requires the configured HTTPS signaling service, but no user account
+or Play-specific backend.
 
 ## First run
 
@@ -34,8 +36,8 @@ an account or an interstitial, so it does not require a Play-specific backend.
    **Legacy Bluetooth connection** (the native iPhone app).
 2. Grant the permissions the flow you want needs — the app explains each one in its own dialog
    before the system prompt appears.
-3. Wi‑Fi: tap the round QR button at the bottom right, then follow the four steps in
-   [README.md](README.md#pair-with-the-iphone-pwa-over-wi-fi).
+3. Wi‑Fi: tap the round QR button at the bottom right, then follow the one-scan flow in
+   [README.md](README.md#pair-with-the-iphone-pwa-over-wi-fi). The deployment's Redis-backed HTTPS signaling service must be configured first.
 4. Bluetooth: tap **Show Bluetooth pairing QR** and scan it with the native iPhone app.
 5. SMS sync and replying additionally need this app set as the default SMS app; Settings offers
    the system role prompt for that.
@@ -47,16 +49,17 @@ an account or an interstitial, so it does not require a Play-specific backend.
 - Native-iPhone Bluetooth LE pairing: the app advertises a GATT service, shows a QR encoding its
   pairing ID and P‑256 public key, and derives an AES‑GCM session key with ECDH + HKDF‑SHA256 once
   the iPhone sends `hello`. Every packet after that is a length-framed, sealed JSON envelope.
-- PWA Wi‑Fi pairing: one-time QR from Android → signed offer QR from the iPhone (scanned with
-  Android's camera) → signed answer QR from Android → mutual HMAC proof over the DataChannel before
-  the app reports "authenticated". Signaling is QR-only: no STUN, TURN, local HTTP endpoint or
-  self-signed certificate is involved, and ICE is restricted to host candidates.
-- Trust on first use with an explicit approval dialog showing the iPhone's key fingerprint;
-  reconnects by a trusted key need no second approval.
+- PWA Wi‑Fi pairing: Android displays one signed, short-lived QR; the iPhone scans it once and
+  approves the Android name and key fingerprint. Signed SDP offer/answer signaling then travels
+  automatically through the same-origin HTTPS service backed by a Redis room with a 150-second TTL.
+  The DataChannel is direct, host-candidate WebRTC with no STUN, TURN or payload relay; the peers
+  mutually authenticate with HMAC before Android reports the link as authenticated.
+- Trust on first use is approved on the iPhone after checking Android's key fingerprint; a trusted
+  iPhone identity may reconnect without repeating that approval.
 - Revocation on both sides: **Forget iPhone** on Android, `pair.revoke` from the iPhone, plus a
   persisted revocation list that refuses a revoked identity even with a fresh QR.
-- Manual disconnect, cancel of an in-flight pairing, pairing-QR expiry (5 minutes), ICE-gathering
-  and authentication timeouts, 10-second heartbeat with a 30-second dead-link cutoff, and an 8-second
+- Manual disconnect, cancel of an in-flight pairing, QR expiry (120 seconds), ICE-gathering and
+  authentication timeouts, 10-second heartbeat with a 30-second dead-link cutoff, and an 8-second
   grace period before an ICE `DISCONNECTED` is reported as a drop.
 
 **Data and phone actions (Bluetooth path)**
@@ -90,10 +93,9 @@ an account or an interstitial, so it does not require a Play-specific backend.
 | `READ_CONTACTS`, `READ_CALL_LOG`, `READ_PHONE_STATE` | The sync the iPhone requests | Base setup |
 | `READ_SMS`, `SEND_SMS`, `RECEIVE_SMS`, `RECEIVE_MMS`, `RECEIVE_WAP_PUSH` + default-SMS role | Reading conversations and sending replies | Settings → Text message sending |
 | `CALL_PHONE`, `ANSWER_PHONE_CALLS`, `RECORD_AUDIO` | Placing, answering and ending calls; audio probe | Settings → Call controls (optional) |
-| `CAMERA` | Scanning the iPhone's Wi‑Fi offer QR | When scanning |
 | `POST_NOTIFICATIONS` | The ongoing link notification | First run on Android 13+ |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | Keeping the link alive in the background | Declared |
-| `INTERNET`, `ACCESS_NETWORK_STATE`, `CHANGE_NETWORK_STATE` | The WebRTC data channel | Declared |
+| `INTERNET`, `ACCESS_NETWORK_STATE`, `CHANGE_NETWORK_STATE` | HTTPS pairing signaling and the WebRTC data channel | Declared |
 | `CAPTURE_AUDIO_OUTPUT` | Two-way call audio; only a system-signed build is granted it | Declared, ignored otherwise |
 
 `MODIFY_PHONE_STATE` is only *checked* as an alternative grant; it is not declared, because ordinary

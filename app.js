@@ -7,7 +7,7 @@
   const strings = DATA.strings;
   const wifiCopy = window.PhoneBridgeWifiCopy || {};
   const shellCopy = window.PhoneBridgeShellCopy || {};
-  const SHELL_VERSION = "1.4";
+  const SHELL_VERSION = "1.5";
   const wifiApi = window.PhoneBridgeWifi;
   const appView = document.getElementById("app-view");
   const tabbar = document.getElementById("tabbar");
@@ -104,17 +104,10 @@
   }
 
   const state = readPreferences();
-  let activeWifiSignal = null;
   const wifiTransport = wifiApi && wifiApi.WifiTransport ? new wifiApi.WifiTransport(function (snapshot) {
     state.wifi = snapshot;
     render();
-    if (snapshot.connected) {
-      if (activeWifiSignal) activeWifiSignal.finish();
-      activeWifiSignal = null;
-      showToast(t("wifiConnected"));
-    } else if (snapshot.phase === "error" && activeWifiSignal) {
-      activeWifiSignal.status.textContent = t("wifiError") + (snapshot.detail ? ": " + snapshot.detail : "");
-    }
+    if (snapshot.connected) showToast(t("wifiConnected"));
   }) : null;
   const wifiRestore = wifiTransport ? wifiTransport.restore() : Promise.resolve(null);
   let toastTimer = 0;
@@ -816,77 +809,23 @@
     });
   }
 
-  function showWifiOffer(qrText) {
-    if (!wifiApi || !wifiApi.renderSignalDialog) throw new Error("The bundled QR creator did not load");
-    const onClose = function () {
-      if (wifiTransport && wifiTransport.snapshot().phase !== "connected") wifiTransport.disconnect();
-      activeWifiSignal = null;
-    };
-    wifiApi.renderSignalDialog(qrText, t("wifiOfferTitle"), t("wifiOfferHelp"), [
-      {
-        label: t("wifiCancel"),
-        onClose: onClose,
-        action: function (controls) {
-          controls.finish();
-          onClose();
-          showToast(t("wifiCancelled"));
-        }
-      },
-      {
-        label: t("wifiScanAnswer"),
-        primary: true,
-        action: async function (controls) {
-          controls.status.textContent = t("wifiAnswerHelp");
-          try {
-            const answer = await scanWifiQr(t("wifiAnswerTitle"), t("wifiAnswerHelp"));
-            await wifiTransport.acceptAnswer(answer);
-            controls.status.textContent = t("wifiAuthenticating");
-            return false;
-          } catch (error) {
-            if (error && error.name === "AbortError") {
-              controls.status.textContent = t("wifiWaiting");
-              return true;
-            }
-            controls.status.textContent = t("wifiError") + (error && error.message ? ": " + error.message : "");
-            throw error;
-          }
-        }
-      }
-    ]).then(function (handle) { activeWifiSignal = handle; }).catch(function (error) {
-      wifiTransport.fail(error.message || t("wifiError"));
-      showToast(t("wifiError") + (error.message ? ": " + error.message : ""));
-    });
-  }
-
   async function startWifiPairing() {
     if (!wifiTransport) {
       showToast(t("wifiUnsupported"));
       return;
     }
     wifiTransport.setPhase("scanning");
-    const scan = scanWifiQr(t("wifiScanTitle"), t("wifiScanHelp"));
     try {
-      const pairingQr = await scan;
+      const pairingQr = await scanWifiQr(t("wifiScanTitle"), t("wifiScanHelp"));
       await wifiRestore;
-      if (/^spb:\/\/pair/i.test(pairingQr.trim())) {
-        // This is the legacy Bluetooth pairing QR. It carries no Wi-Fi pairing token, so say so
-        // instead of failing with a raw JSON parse error.
-        throw new Error(t("wifiWrongCode"));
-      }
-      let parsed;
-      try {
-        parsed = JSON.parse(pairingQr);
-      } catch (_) {
-        throw new Error(t("wifiWrongCode"));
-      }
-      const deviceName = typeof parsed.deviceName === "string" ? parsed.deviceName : "Android";
-      if (!window.confirm(t("wifiConfirmDevice").replace("{device}", deviceName))) {
+      if (/^spb:\/\/pair/i.test(pairingQr.trim())) throw new Error(t("wifiWrongCode"));
+      const pairing = await wifiTransport.verifyPairingQr(pairingQr);
+      if (!window.confirm(t("wifiConfirmDevice").replace("{device}", pairing.deviceName).replace("{fingerprint}", pairing.fingerprint))) {
         wifiTransport.disconnect();
         showToast(t("wifiCancelled"));
         return;
       }
-      const offerQr = await wifiTransport.createOffer(pairingQr);
-      showWifiOffer(offerQr);
+      await wifiTransport.createOffer(pairingQr, true);
     } catch (error) {
       if (error && error.name === "AbortError") {
         wifiTransport.disconnect();
@@ -899,8 +838,6 @@
 
   async function forgetWifiPairing() {
     if (!wifiTransport || !window.confirm(t("wifiForgetConfirm"))) return;
-    if (activeWifiSignal) activeWifiSignal.finish();
-    activeWifiSignal = null;
     try {
       const result = await wifiTransport.forget();
       showToast(t(result.remoteRevoked ? "wifiRemoteRevoked" : "wifiLocalForgotten"));

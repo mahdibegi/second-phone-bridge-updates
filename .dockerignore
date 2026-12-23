@@ -1,0 +1,16 @@
+**
+!server.js
+!index.html
+!sample-preview.html
+!app.css
+!app.js
+!app-data.js
+!shell-copy.js
+!wifi-copy.js
+!wifi-transport.js
+!sw.js
+!manifest.webmanifest
+!icons/
+!icons/*.png
+!vendor/
+!vendor/jsQR.js

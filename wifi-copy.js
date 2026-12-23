@@ -32,6 +32,62 @@
     }
   };
 
+  const signalingCopy = {
+    en: {
+      wifiDescription: "Scan Android’s signed one-time QR on the iPhone, confirm its key fingerprint, then exchange signaling automatically. Both phones must use the same Wi-Fi; a short-lived HTTPS service carries signaling only.",
+      wifiConfirmDevice: "Pair directly with {device} (key fingerprint {fingerprint})? Continue only if this is your Android phone and both phones use the same trusted Wi-Fi.",
+      wifiWaiting: "Exchanging short-lived signed signaling automatically…",
+      pairingLimit: "Wi-Fi pairing uses one signed Android QR scan and a short-lived HTTPS signaling service. The service carries only authenticated offer/answer data for up to 150 seconds; WebRTC data stays direct and end-to-end encrypted. Both phones must use the same Wi-Fi. No STUN, TURN or payload relay is used.",
+      privacyCopy: "The phones connect directly over shared Wi-Fi. A short-lived HTTPS service transports signed offer/answer data and stores only a token hash with an expiring room; it never carries messages, contacts or files. P-256 identities, mutual authentication and AES-GCM protect the direct data channel. Browser private keys are non-extractable CryptoKeys in IndexedDB, not an iOS Keychain vault."
+    },
+    fa: {
+      wifiDescription: "QR امضاشده و یک‌بارمصرف Android را با آیفون اسکن کنید، اثرانگشت کلید را تأیید کنید و تبادل signaling را خودکار انجام دهید. هر دو گوشی باید روی یک Wi‑Fi باشند؛ سرویس HTTPS کوتاه‌عمر فقط signaling را منتقل می‌کند.",
+      wifiConfirmDevice: "مستقیماً به {device} با اثرانگشت کلید {fingerprint} وصل شوید؟ فقط اگر این گوشی Android شماست و هر دو گوشی روی Wi‑Fi مطمئن مشترک‌اند ادامه دهید.",
+      wifiWaiting: "در حال تبادل خودکار signaling امضاشده و کوتاه‌عمر…",
+      pairingLimit: "جفت‌سازی Wi‑Fi با اسکن یک QR امضاشدهٔ Android و سرویس HTTPS کوتاه‌عمر انجام می‌شود. سرویس فقط offer/answer احراز هویت‌شده را حداکثر ۱۵۰ ثانیه منتقل می‌کند؛ دادهٔ WebRTC مستقیم و سرتاسری رمزگذاری‌شده می‌ماند. هر دو گوشی باید روی Wi‑Fi مشترک باشند. از STUN، TURN یا relay داده استفاده نمی‌شود.",
+      privacyCopy: "گوشی‌ها مستقیماً روی Wi‑Fi مشترک وصل می‌شوند. سرویس HTTPS کوتاه‌عمر offer/answer امضاشده را جابه‌جا می‌کند و فقط هش توکن را همراه اتاق زمان‌دار نگه می‌دارد؛ پیام، مخاطب یا فایل را منتقل نمی‌کند. هویت‌های P‑256، احراز هویت دوطرفه و AES‑GCM از کانال مستقیم محافظت می‌کنند. کلید خصوصی مرورگر CryptoKey غیرقابل‌استخراج در IndexedDB است، نه خزانهٔ iOS Keychain."
+    },
+    ar: {
+      wifiDescription: "امسح QR Android الموقّع لمرة واحدة على iPhone، وأكّد بصمة المفتاح، ثم يتم تبادل الإشارات تلقائيًا. يجب أن يكون الهاتفان على شبكة Wi‑Fi نفسها؛ خدمة HTTPS قصيرة العمر تنقل الإشارات فقط.",
+      wifiConfirmDevice: "هل تريد الاقتران مباشرةً مع {device} (بصمة المفتاح {fingerprint})؟ تابع فقط إذا كان هذا هاتف Android الخاص بك وكان الهاتفان على Wi‑Fi موثوق واحد.",
+      wifiWaiting: "جارٍ تبادل الإشارات الموقّعة قصيرة العمر تلقائيًا…",
+      pairingLimit: "يستخدم إقران Wi‑Fi مسح QR واحدًا موقّعًا من Android وخدمة HTTPS قصيرة العمر. تنقل الخدمة بيانات offer/answer الموثقة فقط لمدة تصل إلى 150 ثانية؛ وتبقى بيانات WebRTC مباشرة ومشفرة من طرف إلى طرف. يجب أن يكون الهاتفان على Wi‑Fi نفسها. لا يُستخدم STUN أو TURN أو ترحيل للبيانات.",
+      privacyCopy: "يتصل الهاتفان مباشرة عبر Wi‑Fi مشتركة. تنقل خدمة HTTPS قصيرة العمر بيانات offer/answer الموقّعة وتخزن تجزئة الرمز فقط في غرفة منتهية الصلاحية؛ ولا تنقل الرسائل أو جهات الاتصال أو الملفات. تحمي هويات P‑256 والمصادقة المتبادلة وAES-GCM قناة البيانات المباشرة. مفاتيح المتصفح الخاصة غير قابلة للاستخراج في IndexedDB، وليست خزنة iOS Keychain."
+    },
+    id: {
+      wifiDescription: "Pindai QR Android bertanda tangan sekali pakai di iPhone, konfirmasi sidik jari kuncinya, lalu signaling bertukar otomatis. Kedua ponsel harus memakai Wi-Fi yang sama; layanan HTTPS berumur singkat hanya membawa signaling.",
+      wifiConfirmDevice: "Pasangkan langsung dengan {device} (sidik jari kunci {fingerprint})? Lanjutkan hanya jika ini ponsel Android Anda dan keduanya memakai Wi-Fi tepercaya yang sama.",
+      wifiWaiting: "Bertukar signaling bertanda tangan yang singkat secara otomatis…",
+      pairingLimit: "Pairing Wi-Fi memakai satu pemindaian QR Android bertanda tangan dan layanan signaling HTTPS berumur singkat. Layanan hanya membawa offer/answer terautentikasi hingga 150 detik; data WebRTC tetap langsung dan terenkripsi end-to-end. Kedua ponsel harus memakai Wi-Fi yang sama. Tidak ada STUN, TURN, atau relay payload.",
+      privacyCopy: "Kedua ponsel terhubung langsung melalui Wi-Fi yang sama. Layanan HTTPS sementara membawa offer/answer bertanda tangan dan hanya menyimpan hash token dalam ruang yang kedaluwarsa; layanan tidak membawa pesan, kontak, atau file. Identitas P-256, autentikasi timbal balik, dan AES-GCM melindungi kanal langsung. Kunci privat browser adalah CryptoKey non-ekstraktabel di IndexedDB, bukan brankas iOS Keychain."
+    },
+    "zh-Hans": {
+      wifiDescription: "在 iPhone 上扫描 Android 签名的一次性 QR，确认密钥指纹后，信令会自动交换。两部手机必须使用同一 Wi-Fi；短期 HTTPS 服务仅传递信令。",
+      wifiConfirmDevice: "要与 {device} 直接配对吗（密钥指纹 {fingerprint}）？仅当这是您的 Android 手机且两部手机位于可信的同一 Wi-Fi 时继续。",
+      wifiWaiting: "正在自动交换短期签名信令…",
+      pairingLimit: "Wi-Fi 配对只需扫描一次 Android 签名 QR，并使用短期 HTTPS 信令服务。服务最多 150 秒传递经过身份验证的 offer/answer；WebRTC 数据仍是端到端加密直连。两部手机必须使用同一 Wi-Fi。不使用 STUN、TURN 或数据中继。",
+      privacyCopy: "两部手机通过同一 Wi-Fi 直接连接。短期 HTTPS 服务传输签名的 offer/answer，并且只在会过期的房间中保存令牌哈希；不会传输消息、联系人或文件。P-256 身份、双向身份验证和 AES-GCM 保护直连数据通道。浏览器私钥以不可导出的 CryptoKey 存储在 IndexedDB 中，并非 iOS Keychain。"
+    },
+    tr: {
+      wifiDescription: "iPhone’da Android’in imzalı, tek kullanımlık QR kodunu tarayın, anahtar parmak izini doğrulayın; sinyalleşme otomatik aktarılır. İki telefon aynı Wi-Fi’da olmalı; kısa ömürlü HTTPS hizmeti yalnızca sinyalleşmeyi taşır.",
+      wifiConfirmDevice: "{device} ile doğrudan eşleştirilsin mi (anahtar parmak izi {fingerprint})? Yalnızca bu sizin Android telefonunuzsa ve ikisi de aynı güvenilir Wi-Fi’daysa devam edin.",
+      wifiWaiting: "Kısa ömürlü imzalı sinyalleşme otomatik olarak aktarılıyor…",
+      pairingLimit: "Wi-Fi eşleştirmesi tek bir imzalı Android QR taraması ve kısa ömürlü HTTPS sinyalleşme hizmeti kullanır. Hizmet, kimliği doğrulanmış offer/answer verisini en fazla 150 saniye taşır; WebRTC verisi doğrudan ve uçtan uca şifreli kalır. İki telefon aynı Wi-Fi’da olmalıdır. STUN, TURN veya veri relay’i kullanılmaz.",
+      privacyCopy: "Telefonlar aynı Wi-Fi üzerinden doğrudan bağlanır. Kısa ömürlü HTTPS hizmeti imzalı offer/answer verisini taşır ve yalnızca süresi dolan odada token hash’ini saklar; mesaj, kişi veya dosya taşımaz. P-256 kimlikleri, karşılıklı doğrulama ve AES-GCM doğrudan veri kanalını korur. Tarayıcı özel anahtarları IndexedDB’de dışa aktarılamayan CryptoKey olarak saklanır; iOS Keychain değildir."
+    },
+    ur: {
+      wifiDescription: "آئی فون پر Android کا دستخط شدہ ایک بار استعمال ہونے والا QR اسکین کریں، key fingerprint کی تصدیق کریں، پھر signaling خودکار طور پر منتقل ہوگی۔ دونوں فون ایک ہی Wi‑Fi پر ہوں؛ مختصر مدت کی HTTPS سروس صرف signaling لے جاتی ہے۔",
+      wifiConfirmDevice: "کیا {device} سے براہِ راست pairing کریں (key fingerprint {fingerprint})؟ صرف اسی صورت جاری رکھیں جب یہ آپ کا Android فون ہو اور دونوں فون ایک ہی قابلِ اعتماد Wi‑Fi پر ہوں۔",
+      wifiWaiting: "مختصر مدت کی دستخط شدہ signaling خودکار طور پر منتقل ہو رہی ہے…",
+      pairingLimit: "Wi‑Fi pairing میں Android کے دستخط شدہ QR کا ایک اسکین اور مختصر مدت کی HTTPS signaling سروس استعمال ہوتی ہے۔ سروس زیادہ سے زیادہ 150 سیکنڈ تک صرف تصدیق شدہ offer/answer منتقل کرتی ہے؛ WebRTC data براہِ راست end-to-end خفیہ رہتا ہے۔ دونوں فون ایک ہی Wi‑Fi پر ہوں۔ STUN، TURN یا payload relay استعمال نہیں ہوتا۔",
+      privacyCopy: "دونوں فون مشترک Wi‑Fi پر براہِ راست جڑتے ہیں۔ مختصر مدت کی HTTPS سروس دستخط شدہ offer/answer منتقل کرتی ہے اور صرف ختم ہونے والے کمرے میں token hash محفوظ کرتی ہے؛ پیغامات، contacts یا فائلیں نہیں لے جاتی۔ P‑256 identities، باہمی تصدیق اور AES‑GCM براہِ راست data channel کی حفاظت کرتے ہیں۔ browser کی نجی keys IndexedDB میں ناقابلِ اخراج CryptoKey ہیں، iOS Keychain نہیں۔"
+    }
+  };
+  Object.keys(signalingCopy).forEach(function (language) {
+    Object.assign(copy[language], signalingCopy[language]);
+    ["wifiOfferTitle", "wifiOfferHelp", "wifiOfferReady", "wifiAwaitingAnswer", "wifiScanAnswer", "wifiAnswerTitle", "wifiAnswerHelp", "wifiConsent"].forEach(function (key) { delete copy[language][key]; });
+  });
+
   root.PhoneBridgeWifiCopy = copy;
   if (typeof module !== "undefined" && module.exports) module.exports = copy;
 })(typeof window !== "undefined" ? window : globalThis);

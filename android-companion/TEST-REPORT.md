@@ -35,8 +35,9 @@ Anything not in the "Executed" table is unverified.
 ## First things to check by hand
 
 1. Install `app-release.apk` on an Android 10+ phone; the app opens on Home with both cards.
-2. **Secure Wi-Fi** → QR button shows a QR; the PWA scans it and returns an offer QR; Android's
-   scanner approves the iPhone; the iPhone scans the answer QR and both sides report authenticated.
+2. Configure the PWA's Upstash-backed HTTPS signaling service. **Secure Wi-Fi** → Android displays
+   one QR; the iPhone scans it once and approves the Android name and fingerprint. Signed WebRTC
+   signaling then exchanges automatically, and both sides report authenticated only after mutual proof.
 3. **Legacy Bluetooth** → the native iPhone app pairs from the QR, then a sync brings contacts,
    conversations and call history across.
 4. Deny a permission and confirm the screen explains what is missing instead of failing silently.

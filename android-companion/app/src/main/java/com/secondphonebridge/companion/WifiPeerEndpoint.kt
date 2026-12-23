@@ -14,6 +14,9 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
 import java.security.KeyPair
 import java.security.MessageDigest
@@ -21,6 +24,7 @@ import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.Signature
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.zip.Deflater
 import java.util.zip.DeflaterOutputStream
@@ -31,16 +35,10 @@ import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-internal data class WifiPairingPreview(
-    val deviceName: String,
-    val fingerprint: String,
-    val isTrusted: Boolean
-)
-
 internal object WifiPairingProtocol {
     const val VERSION = 1
-    const val PAIRING_TTL_MS = 10 * 60 * 1000L
-    const val SIGNAL_TTL_MS = 2 * 60 * 1000L
+    const val PAIRING_TTL_MS = 120_000L
+    const val SIGNAL_TTL_MS = 90_000L
     private const val PROTOCOL = "PhoneBridge.WebRTC.v1"
 
     fun encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -49,15 +47,24 @@ internal object WifiPairingProtocol {
 
     fun randomBytes(size: Int): ByteArray = ByteArray(size).also(SecureRandom()::nextBytes)
 
-    fun pairingQr(identity: BridgeProtocol.Identity, token: String, expiresAt: Long): String = JSONObject()
-        .put("v", VERSION)
-        .put("kind", "spb-wifi-pair")
-        .put("pairingId", identity.pairingId)
-        .put("deviceName", identity.displayName)
-        .put("androidKey", encode(BridgeProtocol.rawPublicKey(identity.keyPair.public)))
-        .put("token", token)
-        .put("expiresAt", expiresAt)
-        .toString()
+    fun pairingSignatureInput(pairingId: String, token: String, androidKey: String, expiresAt: Long, deviceName: String, signalUrl: String): ByteArray =
+        "$PROTOCOL|pair|$pairingId|$token|$androidKey|$expiresAt|$deviceName|$signalUrl".toByteArray(Charsets.UTF_8)
+
+    fun pairingQr(identity: BridgeProtocol.Identity, token: String, expiresAt: Long, signalUrl: String): String {
+        val androidKey = encode(BridgeProtocol.rawPublicKey(identity.keyPair.public))
+        val signature = sign(identity.keyPair.private, pairingSignatureInput(identity.pairingId, token, androidKey, expiresAt, identity.displayName, signalUrl))
+        return JSONObject()
+            .put("v", VERSION)
+            .put("kind", "spb-wifi-pair")
+            .put("pairingId", identity.pairingId)
+            .put("deviceName", identity.displayName)
+            .put("androidKey", androidKey)
+            .put("token", token)
+            .put("expiresAt", expiresAt)
+            .put("signalUrl", signalUrl)
+            .put("signature", signature)
+            .toString()
+    }
 
     fun decodeSignal(value: String): JSONObject {
         val outer = JSONObject(value)
@@ -182,26 +189,28 @@ internal class WifiPeerEndpoint(
         @Volatile private var globalsReady = false
     }
 
-    private data class PairingToken(val value: String, val expiresAt: Long)
+    private data class PairingToken(val value: String, val expiresAt: Long, val signalUrl: String)
     private data class OfferContext(
         val pairingId: String,
         val token: String,
         val expiresAt: Long,
+        val signalUrl: String,
         val clientKey: String,
         val clientAgreeKey: String,
         val clientName: String,
-        val rootKey: ByteArray,
-        val revocations: List<String>
+        val rootKey: ByteArray
     )
     private data class DirectionKeys(val clientToAndroid: ByteArray, val androidToClient: ByteArray)
 
     private val context: Context = service.applicationContext
     private val preferences = context.getSharedPreferences("bridge.wifi", Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
+    private val signalingExecutor = Executors.newSingleThreadExecutor()
     private var factory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
     private var dataChannel: DataChannel? = null
-    private var pendingPairing: PairingToken? = null
+    @Volatile private var pendingPairing: PairingToken? = null
+    @Volatile private var pollingToken: String? = null
     private var offerContext: OfferContext? = null
     private var directionKeys: DirectionKeys? = null
     @Volatile private var authenticated = false
@@ -214,78 +223,123 @@ internal class WifiPeerEndpoint(
     private var pendingPairingTimeout: Runnable? = null
     private var gatheringTimeout: Runnable? = null
     private var authenticationTimeout: Runnable? = null
-    private var pendingAnswer = false
+    @Volatile private var pendingAnswer = false
 
     @Synchronized
     fun startPairing(): String {
+        activePairing()?.let(::deleteRoom)
+        pendingPairingTimeout?.let(handler::removeCallbacks)
+        pendingPairingTimeout = null
+        pollingToken = null
+        pendingPairing = null
         closePeer(clearStatus = false)
+        val baseUrl = BuildConfig.SIGNALING_BASE_URL.trim().trimEnd('/')
+        val endpoint = try { URL(baseUrl) } catch (_: Exception) { throw IllegalStateException("Build the Android companion with SPB_SIGNALING_BASE_URL set to the HTTPS PWA /api/v1 URL") }
+        require(endpoint.protocol == "https" && endpoint.host.isNotBlank() && endpoint.path.trimEnd('/') == "/api/v1" && endpoint.query == null && endpoint.ref == null && endpoint.userInfo == null) {
+            "Set SPB_SIGNALING_BASE_URL to the HTTPS PWA address ending in /api/v1"
+        }
         val token = WifiPairingProtocol.encode(WifiPairingProtocol.randomBytes(32))
         val expiresAt = System.currentTimeMillis() + WifiPairingProtocol.PAIRING_TTL_MS
-        pendingPairing = PairingToken(token, expiresAt)
-        val qr = WifiPairingProtocol.pairingQr(identity, token, expiresAt)
-        pendingPairingTimeout?.let(handler::removeCallbacks)
+        val pairing = PairingToken(token, expiresAt, baseUrl)
+        pendingPairing = pairing
+        val qr = WifiPairingProtocol.pairingQr(identity, token, expiresAt, baseUrl)
+        pollingToken = token
         pendingPairingTimeout = Runnable {
             if (pendingPairing?.value == token) {
                 pendingPairing = null
+                pollingToken = null
+                deleteRoom(pairing)
                 service.updateWifiStatus("Wi-Fi pairing QR expired — create a new one", false)
             }
         }.also { handler.postDelayed(it, WifiPairingProtocol.PAIRING_TTL_MS) }
-        service.updateWifiStatus("One-time Wi-Fi pairing QR ready", false, qr)
+        service.updateWifiStatus("One-time signed Wi-Fi QR ready — waiting for the iPhone", false, qr)
+        signalingExecutor.execute { pollForOffer(pairing) }
         return qr
     }
 
-    @Synchronized
-    fun inspectOffer(signal: String): WifiPairingPreview {
-        val offer = WifiPairingProtocol.decodeSignal(signal)
-        validateOffer(offer)
-        val clientKey = offer.getString("clientKey")
-        val clientAgreeKey = offer.getString("clientAgreeKey")
-        val trusted = preferences.getString("clientKey", null) == clientKey &&
-            preferences.getString("clientAgreeKey", null) == clientAgreeKey
-        val revoked = revokedKeys()
-        require(!revoked.contains(clientKey)) { "This iPhone identity was revoked on Android" }
-        val fingerprint = WifiPairingProtocol.encode(MessageDigest.getInstance("SHA-256").digest(WifiPairingProtocol.decode(clientKey)).copyOf(6))
-            .uppercase()
-        return WifiPairingPreview(offer.optString("clientName", "iPhone"), fingerprint, trusted)
+    private fun signalRequest(pairing: PairingToken, stage: String, method: String, body: JSONObject? = null): JSONObject? {
+        val connection = (URL("${pairing.signalUrl}/rooms/${identity.pairingId}/$stage").openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            instanceFollowRedirects = false
+            connectTimeout = 5_000
+            readTimeout = 5_000
+            useCaches = false
+            setRequestProperty("Authorization", "Bearer ${pairing.value}")
+            setRequestProperty("Accept", "application/json")
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        }
+        return try {
+            if (body != null) connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            if (status == HttpURLConnection.HTTP_NO_CONTENT) return null
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val response = if (responseText.isBlank()) JSONObject() else JSONObject(responseText)
+            if (status !in 200..299) throw IOException(response.optString("error", "Signaling service returned HTTP $status"))
+            response
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun activePairing(): PairingToken? = pendingPairing ?: offerContext?.let {
+        PairingToken(it.token, it.expiresAt, it.signalUrl)
+    }
+
+    private fun deleteRoom(pairing: PairingToken) {
+        try {
+            signalingExecutor.execute {
+                try { signalRequest(pairing, "offer", "DELETE") } catch (_: Exception) { }
+            }
+        } catch (_: Exception) { }
+    }
+
+    private fun pollForOffer(pairing: PairingToken) {
+        try {
+            while (pollingToken == pairing.value && pendingPairing?.value == pairing.value && System.currentTimeMillis() < pairing.expiresAt) {
+                val response = signalRequest(pairing, "offer", "GET")
+                val offer = response?.optJSONObject("offer")
+                if (offer != null && pollingToken == pairing.value && pendingPairing?.value == pairing.value) {
+                    acceptOffer(offer.toString())
+                    return
+                }
+                Thread.sleep(1_400)
+            }
+        } catch (error: Exception) {
+            if (pollingToken == pairing.value && pendingPairing?.value == pairing.value) {
+                handler.post { fail(error.localizedMessage ?: "Could not receive the iPhone signaling offer") }
+            }
+        }
     }
 
     @Synchronized
-    fun acceptOffer(signal: String, approvedByUser: Boolean) {
+    fun acceptOffer(signal: String) {
         val offer = WifiPairingProtocol.decodeSignal(signal)
-        val preview = inspectOffer(signal)
-        require(preview.isTrusted || approvedByUser) { "Approve this new iPhone on Android before pairing" }
-        val token = pendingPairing ?: throw IllegalStateException("Create a new one-time Android QR first")
+        validateOffer(offer)
+        val token = pendingPairing ?: throw IllegalStateException("The one-time Android QR expired; create a new one")
+        val clientKey = offer.getString("clientKey")
+        require(!revokedKeys().contains(clientKey)) { "This iPhone identity was revoked on Android" }
         val root = WifiPairingProtocol.deriveRoot(identity, WifiPairingProtocol.decode(offer.getString("clientAgreeKey")), WifiPairingProtocol.decode(token.value), identity.pairingId)
-        val revocationsJson = offer.optJSONArray("revocations") ?: JSONArray()
-        val revocations = (0 until revocationsJson.length()).mapNotNull { revocationsJson.optString(it).takeIf(String::isNotBlank) }
-        offerContext = OfferContext(
-            identity.pairingId,
-            token.value,
-            token.expiresAt,
-            offer.getString("clientKey"),
-            offer.getString("clientAgreeKey"),
-            offer.optString("clientName", "iPhone"),
-            root,
-            revocations
-        )
         pendingPairingTimeout?.let(handler::removeCallbacks)
         pendingPairingTimeout = null
         pendingPairing = null
+        pollingToken = null
         closePeer(clearStatus = false)
-        preferences.edit().putBoolean("approvalForCurrentOffer", preview.isTrusted || approvedByUser).apply()
-        // closePeer clears transient authentication state; restore the offer accepted above.
         offerContext = OfferContext(
             identity.pairingId,
             token.value,
             token.expiresAt,
-            offer.getString("clientKey"),
+            token.signalUrl,
+            clientKey,
             offer.getString("clientAgreeKey"),
             offer.optString("clientName", "iPhone"),
-            root,
-            revocations
+            root
         )
         pendingAnswer = true
-        service.updateWifiStatus("Preparing a signed Wi-Fi answer QR…", false)
+        service.updateWifiStatus("iPhone approved the Android identity; preparing direct encrypted Wi-Fi", false)
         val connection = createPeerConnection()
         peerConnection = connection
         connection.setRemoteDescription(object : SdpObserver {
@@ -345,6 +399,8 @@ internal class WifiPeerEndpoint(
 
     @Synchronized
     fun cancelPairing() {
+        activePairing()?.let(::deleteRoom)
+        pollingToken = null
         pendingPairingTimeout?.let(handler::removeCallbacks)
         pendingPairingTimeout = null
         pendingPairing = null
@@ -354,6 +410,8 @@ internal class WifiPeerEndpoint(
 
     @Synchronized
     fun disconnect() {
+        activePairing()?.let(::deleteRoom)
+        pollingToken = null
         pendingPairingTimeout?.let(handler::removeCallbacks)
         pendingPairingTimeout = null
         pendingPairing = null
@@ -381,10 +439,13 @@ internal class WifiPeerEndpoint(
 
     @Synchronized
     fun stop() {
+        activePairing()?.let(::deleteRoom)
+        pollingToken = null
         pendingPairingTimeout?.let(handler::removeCallbacks)
         pendingPairingTimeout = null
         pendingPairing = null
         closePeer(clearStatus = false)
+        signalingExecutor.shutdownNow()
         factory?.dispose()
         factory = null
     }
@@ -420,7 +481,7 @@ internal class WifiPeerEndpoint(
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
-                if (state == PeerConnection.IceGatheringState.COMPLETE && pendingAnswer) handler.post { publishAnswerQr() }
+                if (state == PeerConnection.IceGatheringState.COMPLETE && pendingAnswer) handler.post { publishAnswer() }
             }
             override fun onIceCandidate(candidate: org.webrtc.IceCandidate) = Unit
             override fun onIceCandidatesRemoved(candidates: Array<out org.webrtc.IceCandidate>) = Unit
@@ -433,17 +494,21 @@ internal class WifiPeerEndpoint(
         }) ?: throw IllegalStateException("Could not start the Android WebRTC peer")
     }
 
-    private fun publishAnswerQr() {
+    private fun publishAnswer() {
         if (!pendingAnswer) return
         val current = offerContext ?: return
         val sdp = peerConnection?.localDescription?.description ?: run {
             fail("Android did not produce a local WebRTC answer")
             return
         }
+        if (sdp.length > 48_000 || Regex("\\btyp relay\\b", RegexOption.IGNORE_CASE).containsMatchIn(sdp)) {
+            fail("The direct WebRTC answer is too large or contains a relay candidate")
+            return
+        }
         gatheringTimeout?.let(handler::removeCallbacks)
         gatheringTimeout = null
         val androidKey = WifiPairingProtocol.encode(BridgeProtocol.rawPublicKey(identity.keyPair.public))
-        val answerExpires = minOf(current.expiresAt, System.currentTimeMillis() + WifiPairingProtocol.SIGNAL_TTL_MS)
+        val answerExpires = System.currentTimeMillis() + WifiPairingProtocol.SIGNAL_TTL_MS
         val answer = JSONObject()
             .put("v", WifiPairingProtocol.VERSION)
             .put("kind", "spb-wifi-answer")
@@ -460,12 +525,24 @@ internal class WifiPeerEndpoint(
             current.clientAgreeKey, answerExpires, current.clientName, sdp
         )
         answer.put("signature", WifiPairingProtocol.sign(identity.keyPair.private, signed))
-        val qr = WifiPairingProtocol.encodeAnswer(answer)
         pendingAnswer = false
-        service.updateWifiStatus("Scan the Android answer QR with the iPhone", false, qr)
+        service.updateWifiStatus("Sending the signed WebRTC answer through temporary HTTPS signaling…", false)
+        val pairing = PairingToken(current.token, current.expiresAt, current.signalUrl)
         authenticationTimeout?.let(handler::removeCallbacks)
         authenticationTimeout = Runnable { if (!authenticated) fail("Wi-Fi authentication timed out") }
             .also { handler.postDelayed(it, 90_000) }
+        signalingExecutor.execute {
+            try {
+                signalRequest(pairing, "answer", "POST", JSONObject().put("answer", answer))
+                handler.post {
+                    if (!authenticated && offerContext?.pairingId == current.pairingId) {
+                        service.updateWifiStatus("Signed answer sent; establishing the direct encrypted channel…", false)
+                    }
+                }
+            } catch (error: Exception) {
+                handler.post { if (!authenticated) fail(error.localizedMessage ?: "Could not send the signed WebRTC answer") }
+            }
+        }
     }
 
     private fun attachDataChannel(channel: DataChannel) {
@@ -540,10 +617,8 @@ internal class WifiPeerEndpoint(
         val current = offerContext ?: throw IllegalStateException("The pairing token is no longer active")
         require(packet.optString("pairingId") == current.pairingId && packet.optString("token") == current.token)
         require(packet.optString("clientKey") == current.clientKey && packet.optString("clientAgreeKey") == current.clientAgreeKey)
-        require(current.expiresAt > System.currentTimeMillis()) { "The one-time pairing token expired" }
-        val existingKey = preferences.getString("clientKey", null)
-        val trusted = existingKey == current.clientKey && preferences.getString("clientAgreeKey", null) == current.clientAgreeKey
-        require(trusted || preferences.getBoolean("approvalForCurrentOffer", false))
+        // The QR expiry gates acceptance of the initial offer. Once accepted, let this bounded
+        // signaling and authentication exchange finish even if the QR's display window elapses.
         val keys = deriveDirections(current.rootKey)
         val clientNonceValue = packet.getString("clientNonce")
         val expected = WifiPairingProtocol.hmac(
@@ -583,12 +658,10 @@ internal class WifiPeerEndpoint(
         require(WifiPairingProtocol.constantTimeEquals(expected, WifiPairingProtocol.decode(packet.getString("proof"))))
         val previousClientKey = preferences.getString("clientKey", null)
         if (!previousClientKey.isNullOrBlank() && previousClientKey != current.clientKey) addRevokedKey(previousClientKey)
-        current.revocations.forEach(::addRevokedKey)
         preferences.edit()
             .putString("clientKey", current.clientKey)
             .putString("clientAgreeKey", current.clientAgreeKey)
             .putString("clientName", current.clientName)
-            .remove("approvalForCurrentOffer")
             .apply()
         val androidKey = WifiPairingProtocol.encode(BridgeProtocol.rawPublicKey(identity.keyPair.public))
         val readyProof = WifiPairingProtocol.hmac(
@@ -608,6 +681,7 @@ internal class WifiPeerEndpoint(
         lastAuthenticatedPacket = System.currentTimeMillis()
         sentSequence = 0
         receivedSequence = 0
+        activePairing()?.let(::deleteRoom)
         service.updateWifiStatus("Secure Wi-Fi connection authenticated", true)
         startHeartbeat()
     }
@@ -681,6 +755,11 @@ internal class WifiPeerEndpoint(
 
     @Synchronized
     private fun fail(message: String) {
+        activePairing()?.let(::deleteRoom)
+        pollingToken = null
+        pendingPairingTimeout?.let(handler::removeCallbacks)
+        pendingPairingTimeout = null
+        pendingPairing = null
         closePeer(clearStatus = false)
         service.updateWifiStatus(message, false)
     }

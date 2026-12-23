@@ -12,13 +12,14 @@ The PWA includes a direct, authenticated Wi-Fi pairing flow with the Android com
 
 ## Pair over Wi-Fi
 
+The same-origin HTTPS signaling service must be configured before pairing. For the FreeMilk deployment, create an Upstash Redis database at <https://console.upstash.com/redis>, enter its HTTPS REST URL and Standard REST token as `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in Project Details, then publish again. The PWA reports signaling unavailable until both values are present.
+
 1. Connect both phones to the same non-isolated Wi-Fi network and keep the PWA open in Safari or its Home Screen app.
 2. On Android, open Secure Wi-Fi and choose Show one-time QR.
-3. In the PWA, choose Pair / reconnect, allow camera access and scan the Android QR. Confirm the Android device shown.
-4. Show the offer QR from the PWA to Android. On Android choose Scan iPhone offer and approve the iPhone if it is a new identity.
-5. Scan the answer QR displayed by Android with the PWA. The connection is shown only after both devices authenticate.
+3. In the PWA, choose Pair / reconnect, allow camera access and scan the Android QR once. Check the Android name and key fingerprint, then approve on the iPhone.
+4. Keep the PWA open while signed WebRTC offer/answer signaling exchanges automatically over HTTPS. Android does not scan a QR, and the iPhone does not scan a second QR. The connection appears only after both devices authenticate.
 
-Signaling is exchanged only by QR. WebRTC uses direct host candidates with no STUN, TURN, HTTP, self-signed certificate or relay service. Guest Wi-Fi isolation, VPNs and router policies can block direct connections. A QR and its signaling expire; restart pairing with a fresh Android QR after cancellation or timeout. Disconnect preserves the trusted pairing; Forget revokes the identity when connected and removes the browser's saved keys. If the PWA is offline when forgotten locally, also use Forget on Android.
+The HTTPS service carries only signed offer/answer signaling and stores a token-hash-bound Redis room for at most 150 seconds; it does not carry messages, contacts or files. WebRTC uses direct host candidates with no STUN, TURN or payload relay. Guest Wi-Fi isolation, VPNs and router policies can block direct connections. The Android QR and signaling room expire; restart with a fresh Android QR after cancellation or timeout. Disconnect preserves the trusted pairing; Forget revokes the identity when connected and removes the browser's saved keys. If the PWA is offline when forgotten locally, also use Forget on Android.
 
 The secure connection does not sync contacts, messages, calls or SIM data in this milestone. Safari camera and WebRTC behavior must still be confirmed on real devices.
 

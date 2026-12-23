@@ -88,7 +88,9 @@ class BridgeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_WIFI_START_PAIRING -> wifi.startPairing()
+            ACTION_WIFI_START_PAIRING -> try { wifi.startPairing() } catch (error: Exception) {
+                updateWifiStatus(error.localizedMessage ?: "Could not start secure Wi-Fi pairing", false)
+            }
             ACTION_WIFI_CANCEL_PAIRING -> wifi.cancelPairing()
             ACTION_WIFI_DISCONNECT -> wifi.disconnect()
             ACTION_WIFI_FORGET -> wifi.forgetClient()
