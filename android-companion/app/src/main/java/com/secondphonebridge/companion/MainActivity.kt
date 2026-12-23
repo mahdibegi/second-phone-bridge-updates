@@ -49,6 +49,7 @@ class MainActivity : Activity() {
     private var wifiPairingRequested = false
     private var wifiFlowActive = false
     private var wifiScanRequested = false
+    private var lastWifiQr: String? = null
     private var wifiQrDialog: AlertDialog? = null
 
     private val wifiCameraRequest = 110
@@ -400,9 +401,27 @@ class MainActivity : Activity() {
             if (wifiConnected) disconnectWifi() else showWifiPairing()
         })
         addGap(card, 7)
-        val scanButton = actionButton(getString(R.string.wifi_scan_offer)) { scanWifiOffer() }
-        scanButton.isEnabled = BridgeService.current?.wifi?.hasPendingPairing() == true
-        card.addView(scanButton)
+        // The offer scan needs a live one-time token. Instead of leaving a dead button when the
+        // token expired or the bridge restarted, the tap creates a fresh QR and says so.
+        val pairingPending = BridgeService.current?.wifi?.hasPendingPairing() == true
+        card.addView(actionButton(getString(R.string.wifi_scan_offer)) {
+            if (pairingPending) {
+                scanWifiOffer()
+            } else {
+                showWifiPairing()
+                Toast.makeText(this, R.string.wifi_qr_needed_first, Toast.LENGTH_LONG).show()
+            }
+        })
+        if (pairingPending) {
+            addGap(card, 7)
+            card.addView(actionButton(getString(R.string.wifi_show_qr_again), primary = false) {
+                val current = lastWifiQr
+                if (current.isNullOrBlank()) showWifiPairing() else {
+                    wifiFlowActive = true
+                    showWifiPairingDialog(current)
+                }
+            })
+        }
         if (paired) {
             addGap(card, 7)
             card.addView(actionButton(getString(R.string.wifi_forget), primary = false) { confirmForgetWifiClient() })
@@ -434,6 +453,7 @@ class MainActivity : Activity() {
 
     private fun showWifiPairingDialog(qr: String) {
         val isAnswer = try { org.json.JSONObject(qr).optString("kind").contains("answer") } catch (_: Exception) { false }
+        if (!isAnswer) lastWifiQr = qr
         val bitmap = createQr(qr, 840)
         if (bitmap == null) {
             wifiFlowActive = false

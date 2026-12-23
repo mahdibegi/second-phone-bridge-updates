@@ -39,7 +39,7 @@ internal data class WifiPairingPreview(
 
 internal object WifiPairingProtocol {
     const val VERSION = 1
-    const val PAIRING_TTL_MS = 5 * 60 * 1000L
+    const val PAIRING_TTL_MS = 10 * 60 * 1000L
     const val SIGNAL_TTL_MS = 2 * 60 * 1000L
     private const val PROTOCOL = "PhoneBridge.WebRTC.v1"
 

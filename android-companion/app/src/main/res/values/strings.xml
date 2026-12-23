@@ -97,6 +97,8 @@
     <string name="wifi_disconnect">Disconnect</string>
     <string name="wifi_show_qr">Show one-time Wi-Fi QR</string>
     <string name="wifi_scan_offer">Scan iPhone offer QR</string>
+    <string name="wifi_show_qr_again">Show the one-time Wi-Fi QR again</string>
+    <string name="wifi_qr_needed_first">A fresh one-time Wi-Fi QR is ready. Show it to the iPhone, then tap “Scan iPhone offer QR” again.</string>
     <string name="wifi_create_qr_first">Show a fresh one-time Wi-Fi QR first, then scan the iPhone offer.</string>
     <string name="wifi_forget">Forget iPhone</string>
     <string name="wifi_cancel_pairing">Cancel pairing</string>

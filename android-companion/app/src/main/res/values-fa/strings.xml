@@ -97,6 +97,8 @@
     <string name="wifi_disconnect">قطع اتصال</string>
     <string name="wifi_show_qr">نمایش QR یک‌بارمصرف Wi‑Fi</string>
     <string name="wifi_scan_offer">اسکن QR پیشنهاد آیفون</string>
+    <string name="wifi_show_qr_again">نمایش دوبارهٔ QR یک‌بارمصرف Wi‑Fi</string>
+    <string name="wifi_qr_needed_first">QR تازهٔ یک‌بارمصرف Wi‑Fi آماده است. آن را به آیفون نشان دهید، سپس دوباره «اسکن QR پیشنهاد آیفون» را بزنید.</string>
     <string name="wifi_create_qr_first">ابتدا QR یک‌بارمصرف Wi‑Fi تازه را نشان دهید، سپس پیشنهاد آیفون را اسکن کنید.</string>
     <string name="wifi_forget">فراموش‌کردن آیفون</string>
     <string name="wifi_cancel_pairing">لغو اتصال</string>
