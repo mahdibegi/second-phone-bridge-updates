@@ -1,0 +1,23 @@
+{
+  "id": "./",
+  "name": "Second Phone Bridge",
+  "short_name": "PhoneBridge",
+  "description": "PhoneBridge pairs iPhone and Android directly over Wi-Fi with one-time QR signaling and an authenticated encrypted WebRTC link.",
+  "lang": "en",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#f4f6fa",
+  "theme_color": "#f4f6fa",
+  "categories": ["communication", "utilities"],
+  "icons": [
+    {
+      "src": "./icons/phone-bridge-1024.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Second Phone Bridge — your Android phone, on your iPhone</title>
+<meta name="description" content="Calls, texts, contacts and files from your Android phone, together on your iPhone over a direct encrypted Bluetooth link. No account, no relay server.">
+<style>
+  :root {
+    --bg: #f4f6fa;
+    --surface: #ffffff;
+    --surface-2: #eef2f8;
+    --text: #131a24;
+    --secondary: #5c6a7c;
+    --tertiary: #8b97a8;
+    --accent: #2b6ef2;
+    --accent-soft: rgba(43, 110, 242, 0.12);
+    --green: #1f9d63;
+    --green-soft: rgba(31, 157, 99, 0.13);
+    --orange: #c9741a;
+    --orange-soft: rgba(201, 116, 26, 0.13);
+    --red: #d24545;
+    --red-soft: rgba(210, 69, 69, 0.12);
+    --border: rgba(19, 26, 36, 0.07);
+    --shadow: 0 12px 30px rgba(19, 26, 36, 0.08);
+    --radius: 20px;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1219;
+      --surface: #161d27;
+      --surface-2: #1e2734;
+      --text: #eef2f7;
+      --secondary: #a5b1c1;
+      --tertiary: #7d8a9b;
+      --accent: #6f9dff;
+      --accent-soft: rgba(111, 157, 255, 0.16);
+      --green: #4cc38a;
+      --green-soft: rgba(76, 195, 138, 0.16);
+      --orange: #f0a95a;
+      --orange-soft: rgba(240, 169, 90, 0.16);
+      --red: #ef7676;
+      --red-soft: rgba(239, 118, 118, 0.16);
+      --border: rgba(238, 242, 247, 0.08);
+      --shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
+
+  .site-header {
+    position: sticky; top: 0; z-index: 10;
+    backdrop-filter: saturate(160%) blur(14px);
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    border-bottom: 1px solid var(--border);
+  }
+  .site-header .wrap { display: flex; align-items: center; gap: 12px; height: 62px; }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -0.01em; }
+  .logo-mark {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: var(--accent-soft); color: var(--accent);
+    display: grid; place-items: center; font-size: 18px;
+  }
+  .header-spacer { flex: 1; }
+  .header-chip {
+    font-size: 12.5px; font-weight: 600; color: var(--secondary);
+    border: 1px solid var(--border); background: var(--surface);
+    padding: 6px 11px; border-radius: 999px;
+  }
+
+  .hero { padding: 58px 0 22px; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 12.5px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase;
+    color: var(--accent); background: var(--accent-soft);
+    padding: 7px 12px; border-radius: 999px;
+  }
+  h1 {
+    margin: 18px 0 0;
+    font-size: clamp(34px, 6vw, 54px);
+    line-height: 1.06; letter-spacing: -0.03em; font-weight: 750;
+    max-width: 17ch;
+  }
+  .lede { margin: 16px 0 0; font-size: clamp(16px, 2.2vw, 19px); color: var(--secondary); max-width: 56ch; }
+  .badges { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 22px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 13px; font-weight: 600; color: var(--secondary);
+    background: var(--surface); border: 1px solid var(--border);
+    padding: 8px 12px; border-radius: 999px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+
+  .demo { padding: 30px 0 10px; }
+  .demo-grid {
+    display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr);
+    gap: 40px; align-items: start;
+  }
+  @media (max-width: 860px) { .demo-grid { grid-template-columns: 1fr; gap: 28px; } }
+
+  .phone {
+    width: 100%; max-width: 356px; margin: 0 auto;
+    background: #0b0e13; border-radius: 46px; padding: 10px;
+    box-shadow: var(--shadow), inset 0 0 0 1px rgba(255,255,255,0.06);
+  }
+  .phone-screen {
+    position: relative; background: var(--bg); border-radius: 38px;
+    overflow: hidden; height: 660px; display: flex; flex-direction: column;
+  }
+  .status-bar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 10px 22px 4px; font-size: 12.5px; font-weight: 650; color: var(--text);
+  }
+  .dynamic-island {
+    position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+    width: 104px; height: 26px; border-radius: 999px; background: #05070a;
+  }
+  .screen { flex: 1; overflow-y: auto; padding: 8px 16px 12px; }
+  .screen::-webkit-scrollbar { width: 0; }
+
+  .tabbar {
+    display: grid; grid-template-columns: repeat(5, 1fr);
+    border-top: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    backdrop-filter: blur(12px);
+    padding: 7px 4px 10px;
+  }
+  .tab {
+    border: 0; background: transparent; color: var(--tertiary);
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    font: inherit; font-size: 10.5px; font-weight: 600; cursor: pointer;
+    padding: 5px 2px; border-radius: 12px;
+  }
+  .tab svg { width: 21px; height: 21px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+  .tab[aria-selected="true"] { color: var(--accent); }
+  .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  .screen h2 { font-size: 26px; letter-spacing: -0.02em; margin: 10px 2px 14px; }
+  .screen h3 { font-size: 15px; margin: 18px 2px 9px; letter-spacing: -0.01em; }
+  .muted { color: var(--secondary); }
+  .tiny { font-size: 11.5px; color: var(--tertiary); }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 17px; padding: 13px; margin: 7px 0;
+    box-shadow: 0 2px 8px rgba(19, 26, 36, 0.03);
+  }
+  .row { display: flex; align-items: center; gap: 11px; }
+  .grow { flex: 1; min-width: 0; }
+  .name { font-size: 14px; font-weight: 650; }
+  .sub { font-size: 12px; color: var(--secondary); }
+  .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .avatar {
+    width: 44px; height: 44px; border-radius: 50%; flex: none;
+    display: grid; place-items: center; font-size: 14px; font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .avatar.blue { color: #2b6ef2; background: rgba(43,110,242,0.14); }
+  .avatar.purple { color: #7b53d6; background: rgba(123,83,214,0.14); }
+  .avatar.orange { color: #c9741a; background: rgba(201,116,26,0.14); }
+  .avatar.teal { color: #118a86; background: rgba(17,138,134,0.14); }
+  .pill {
+    font-size: 10.5px; font-weight: 700; padding: 3px 7px; border-radius: 999px;
+    background: var(--surface-2); color: var(--secondary); white-space: nowrap;
+  }
+  .pill.green { background: var(--green-soft); color: var(--green); }
+  .pill.orange { background: var(--orange-soft); color: var(--orange); }
+  .pill.red { background: var(--red-soft); color: var(--red); }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin: 8px 0 4px; }
+  .stat {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 11px 12px;
+  }
+  .stat b { display: block; font-size: 19px; letter-spacing: -0.01em; }
+  .stat span { font-size: 11px; color: var(--secondary); }
+  .conn {
+    display: flex; align-items: center; gap: 11px;
+    padding: 14px; border-radius: 20px; background: var(--surface);
+    border: 1px solid var(--border); box-shadow: var(--shadow);
+  }
+  .conn-icon {
+    width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center;
+    background: var(--green-soft); color: var(--green); flex: none;
+  }
+  .conn-icon svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+  .search {
+    width: 100%; font: inherit; font-size: 14px; color: var(--text);
+    background: var(--surface-2); border: 1px solid transparent;
+    border-radius: 12px; padding: 10px 12px; margin-bottom: 10px;
+  }
+  .search:focus { outline: 2px solid var(--accent); outline-offset: 1px; background: var(--surface); }
+  .back {
+    border: 0; background: transparent; color: var(--accent);
+    font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+    padding: 4px 2px; display: inline-flex; align-items: center; gap: 4px;
+  }
+  .thread-head { display: flex; align-items: center; gap: 10px; margin: 4px 0 10px; }
+  .bubbles { display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; }
+  .bubble {
+    max-width: 82%; padding: 9px 12px; border-radius: 17px;
+    font-size: 13.5px; line-height: 1.4; word-wrap: break-word;
+  }
+  .bubble.in { background: var(--surface); border: 1px solid var(--border); border-bottom-left-radius: 6px; }
+  .bubble.out { background: var(--accent); color: #fff; align-self: flex-end; border-bottom-right-radius: 6px; }
+  .bubble .time { display: block; font-size: 10.5px; opacity: 0.72; margin-top: 3px; }
+  .composer { display: flex; gap: 8px; margin-top: 10px; }
+  .composer input {
+    flex: 1; font: inherit; font-size: 13.5px; color: var(--text);
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 20px; padding: 10px 14px;
+  }
+  .composer input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .send {
+    width: 40px; height: 40px; border-radius: 50%; border: 0; cursor: pointer;
+    background: var(--accent); color: #fff; display: grid; place-items: center;
+  }
+  .send svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2.2; }
+  .send:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .empty { text-align: center; color: var(--secondary); font-size: 13px; padding: 34px 12px; }
+  .setting-row {
+    display: flex; align-items: center; gap: 11px; padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .setting-row:last-child { border-bottom: 0; }
+  .setting-row .icon { color: var(--accent); width: 22px; display: grid; place-items: center; }
+  .setting-row .icon svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+  .setting-row .value { margin-inline-start: auto; color: var(--tertiary); font-size: 13px; }
+  .section-label { font-size: 11.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--tertiary); margin: 16px 2px 2px; }
+
+  .demo-copy h2 { font-size: clamp(22px, 3vw, 28px); letter-spacing: -0.02em; margin: 4px 0 12px; }
+  .demo-copy p { color: var(--secondary); margin: 0 0 16px; }
+  .checklist { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 11px; }
+  .checklist li { display: flex; gap: 10px; font-size: 14.5px; color: var(--text); }
+  .check {
+    flex: none; width: 20px; height: 20px; border-radius: 50%;
+    background: var(--green-soft); color: var(--green);
+    display: grid; place-items: center; margin-top: 2px;
+  }
+  .check svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2.6; }
+  .notice {
+    display: flex; gap: 11px; padding: 14px; border-radius: 16px;
+    background: var(--orange-soft); color: var(--orange); font-size: 13px;
+  }
+  .notice svg { width: 19px; height: 19px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.9; margin-top: 1px; }
+
+  section.block { padding: 46px 0 6px; }
+  .block-head { max-width: 60ch; }
+  .block-head h2 { font-size: clamp(24px, 3.4vw, 32px); letter-spacing: -0.025em; margin: 0 0 8px; }
+  .block-head p { color: var(--secondary); margin: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 22px; }
+  .feature {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 18px;
+  }
+  .feature .ficon {
+    width: 38px; height: 38px; border-radius: 12px; background: var(--accent-soft); color: var(--accent);
+    display: grid; place-items: center; margin-bottom: 12px;
+  }
+  .feature .ficon svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+  .feature h3 { margin: 0 0 6px; font-size: 15.5px; letter-spacing: -0.01em; }
+  .feature p { margin: 0; font-size: 13.5px; color: var(--secondary); }
+
+  .platform-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 22px; }
+  .platform-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 20px;
+  }
+  .platform-card h3 { margin: 0 0 4px; font-size: 16px; }
+  .platform-card .kicker { font-size: 11.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--tertiary); }
+  .platform-card ul { margin: 12px 0 0; padding-inline-start: 18px; color: var(--secondary); font-size: 13.5px; }
+  .platform-card li { margin-bottom: 6px; }
+
+  footer { margin-top: 56px; border-top: 1px solid var(--border); padding: 24px 0 40px; color: var(--tertiary); font-size: 12.5px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <div class="logo">
+      <span class="logo-mark" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+          <rect x="3" y="2.5" width="7.5" height="19" rx="2.2"></rect>
+          <rect x="13.5" y="2.5" width="7.5" height="19" rx="2.2"></rect>
+          <path d="M10.5 12h3"></path>
+        </svg>
+      </span>
+      <span>Second Phone Bridge</span>
+    </div>
+    <div class="header-spacer"></div>
+    <span class="header-chip">iPhone · Android companion</span>
+  </div>
+</header>
+
+<main>
+  <section class="hero wrap">
+    <span class="eyebrow">Direct · Encrypted · No server</span>
+    <h1>Your Android phone, right here on your iPhone.</h1>
+    <p class="lede">Calls, texts, contacts, call history and files travel straight between the two phones over an encrypted Bluetooth link — with no account, no relay server and nothing uploaded anywhere.</p>
+    <div class="badges">
+      <span class="badge"><span class="dot"></span>End-to-end encrypted link</span>
+      <span class="badge">Works across the room</span>
+      <span class="badge">Sample mode included</span>
+    </div>
+  </section>
+
+  <section class="demo wrap">
+    <div class="demo-grid">
+      <div class="phone" role="img" aria-label="Interactive preview of the Second Phone Bridge app">
+        <div class="phone-screen">
+          <div class="dynamic-island" aria-hidden="true"></div>
+          <div class="status-bar"><span>9:41</span><span>5G ▮▮▮</span></div>
+          <div class="screen" id="screen" aria-live="polite"></div>
+          <nav class="tabbar" id="tabbar" aria-label="App tabs"></nav>
+        </div>
+      </div>
+
+      <div class="demo-copy">
+        <h2>Try the sample phone</h2>
+        <p>This preview runs on the same sample data the iPhone app uses before pairing, so every screen can be explored without connecting anything.</p>
+        <ul class="checklist">
+          <li><span class="check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"></path></svg></span><span>Open a conversation and send a sample message.</span></li>
+          <li><span class="check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"></path></svg></span><span>Search conversations and contacts as you type.</span></li>
+          <li><span class="check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"></path></svg></span><span>See per-contact notification rules and SIM routing.</span></li>
+        </ul>
+        <div class="notice">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 16H3L12 3z"></path><path d="M12 9v5"></path><circle cx="12" cy="17.2" r="0.6"></circle></svg>
+          <span>This is a sample-only web preview: it cannot scan QR codes, paste pairing links, access Bluetooth, or connect to Android. Use the native iPhone app for real pairing; demo actions stay on this page.</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block wrap">
+    <div class="block-head">
+      <h2>Everything the two phones share</h2>
+      <p>The iPhone shows what the Android phone knows, and sends back what you do — all on one encrypted link.</p>
+    </div>
+    <div class="grid">
+      <article class="feature">
+        <div class="ficon"><svg viewBox="0 0 24 24"><rect x="4" y="2.5" width="9" height="19" rx="2.4"></rect><rect x="15" y="7" width="5" height="14.5" rx="1.8"></rect></svg></div>
+        <h3>Direct encrypted pairing</h3>
+        <p>Scan one QR code. A Curve25519 key exchange and AES-GCM keep every call event, message and file private between the phones.</p>
+      </article>
+      <article class="feature">
+        <div class="ficon"><svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.6a12 12 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 3 6.2 2 2 0 0 1 5 4z"></path></svg></div>
+        <h3>Calls through the iPhone</h3>
+        <p>Incoming calls on the Android SIM appear in the iPhone call interface, so you can answer, end and — where the phone allows it — hear the caller on the iPhone.</p>
+      </article>
+      <article class="feature">
+        <div class="ficon"><svg viewBox="0 0 24 24"><path d="M4 5.5h16v11H9l-4 3.5v-3.5H4z"></path></svg></div>
+        <h3>Texts with SIM choice</h3>
+        <p>Read synced SMS threads and reply from either SIM. Pick a default SIM per conversation and the choice follows the message to Android.</p>
+      </article>
+      <article class="feature">
+        <div class="ficon"><svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0-6 6v4l-1.6 2.8A1 1 0 0 0 5.3 17h13.4a1 1 0 0 0 .9-1.2L18 13V9a6 6 0 0 0-6-6z"></path><path d="M10 20a2 2 0 0 0 4 0"></path></svg></div>
+        <h3>Rules for every contact</h3>
+        <p>Let each person ring, buzz silently or stay muted on the iPhone. Muted contacts never sound and never reach the call interface.</p>
+      </article>
+      <article class="feature">
+        <div class="ficon"><svg viewBox="0 0 24 24"><path d="M3 7h18v11H3z"></path><path d="M3 7l4-3h10l4 3"></path><path d="M3 12h18"></path></svg></div>
+        <h3>Replies that wait</h3>
+        <p>Write while the Android phone is out of range. The message waits in the thread and leaves automatically when the link returns; rejected ones can be retried with one tap.</p>
+      </article>
+      <article class="feature">
+        <div class="ficon"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4.5 4.5"></path></svg></div>
+        <h3>One search everywhere</h3>
+        <p>Search messages, call history and contacts together, grouped by kind, with recent searches kept on the device.</p>
+      </article>
+      <article class="feature">
+        <div class="ficon"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.4"></rect><path d="M8 8h8M8 12h8M8 16h5"></path></svg></div>
+        <h3>Call log with export</h3>
+        <p>Each relayed call is recorded with caller, direction, SIM, duration and whether speaker was used — filterable by date and exportable as a text file.</p>
+      </article>
+      <article class="feature">
+        <div class="ficon"><svg viewBox="0 0 24 24"><path d="M3 12l18-8-8 18-2.2-7.8L3 12z"></path></svg></div>
+        <h3>Photos and files</h3>
+        <p>Pick a photo or document on the iPhone and send it across in paced, resumable chunks. Every transfer shows progress, a cancel button and a retry.</p>
+      </article>
+      <article class="feature">
+        <div class="ficon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c2.6 3 2.6 15 0 18M12 3c-2.6 3-2.6 15 0 18"></path></svg></div>
+        <h3>Seven languages, RTL ready</h3>
+        <p>English, Persian, Arabic, Indonesian, Simplified Chinese, Turkish and Urdu, with right-to-left layouts, Dark Mode and Dynamic Type.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="block wrap">
+    <div class="block-head">
+      <h2>What runs where</h2>
+      <p>The bridge is two apps. This site is only a preview of the iPhone experience — the real work happens between two phones.</p>
+    </div>
+    <div class="platform-grid">
+      <article class="platform-card">
+        <div class="kicker">iPhone</div>
+        <h3>The app you look at</h3>
+        <ul>
+          <li>SwiftUI app with CallKit, local encrypted storage and a Bluetooth central that keeps the link alive while locked.</li>
+          <li>Runs in sample mode with no phone nearby; pairing needs the Android companion's QR code.</li>
+          <li>Installing on a physical iPhone needs an Apple signing identity; the source builds in Xcode.</li>
+        </ul>
+      </article>
+      <article class="platform-card">
+        <div class="kicker">Android</div>
+        <h3>The phone that does the work</h3>
+        <ul>
+          <li>Bluetooth LE peripheral, SMS and call bridge, contact-photo and file receiver.</li>
+          <li>Needs contacts, phone, SMS and Bluetooth permissions; SMS sending also needs the default-SMS role.</li>
+          <li>Builds to a signed APK with Gradle, or through the project's GitHub Actions workflow.</li>
+        </ul>
+      </article>
+      <article class="platform-card">
+        <div class="kicker">Honest limits</div>
+        <h3>What the bridge cannot do</h3>
+        <ul>
+          <li>Live cellular call audio depends on the Android phone allowing capture; without it, you listen on the iPhone and talk on Android.</li>
+          <li>iPhones do not allow a web page — or this preview — to reach the Bluetooth bridge or the local store.</li>
+          <li>No account, no cloud sync: copied data lives only on the iPhone, and deleting it removes the copies.</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Second Phone Bridge</span>
+    <span>·</span>
+    <span>Direct Bluetooth link between an iPhone and an Android companion</span>
+    <span>·</span>
+    <span>Preview page — sample data only</span>
+  </div>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  var icons = {
+    home: '<path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"></path>',
+    calls: '<path d="M5 4h4l2 5-2.5 1.6a12 12 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 3 6.2 2 2 0 0 1 5 4z"></path>',
+    messages: '<path d="M4 5.5h16v11H9l-4 3.5v-3.5H4z"></path>',
+    contacts: '<circle cx="12" cy="9" r="3.4"></circle><path d="M5 20c0-3.4 3.1-5.6 7-5.6s7 2.2 7 5.6"></path>',
+    settings: '<circle cx="12" cy="12" r="3.2"></circle><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"></path>',
+    bell: '<path d="M12 4a5 5 0 0 0-5 5v3.4L5.6 15a.8.8 0 0 0 .7 1.2h11.4a.8.8 0 0 0 .7-1.2L17 12.4V9a5 5 0 0 0-5-5z"></path><path d="M10 18.5a2 2 0 0 0 4 0"></path>',
+    bellOff: '<path d="M6.4 6.9A5 5 0 0 1 17 9v3.4l1.4 2.6a.8.8 0 0 1-.7 1.2H8"></path><path d="M4 4l16 16"></path><path d="M10 18.5a2 2 0 0 0 4 0"></path>',
+    bellSilent: '<path d="M6.4 6.9A5 5 0 0 1 17 9v3.4l1.4 2.6a.8.8 0 0 1-.7 1.2H8"></path><path d="M4 4l16 16"></path>',
+    check: '<path d="M4 12.5l5 5L20 6.5"></path>',
+    arrowIn: '<path d="M16 7l-5 5 5 5"></path><path d="M11 12h9"></path>',
+    arrowOut: '<path d="M8 7l5 5-5 5"></path><path d="M4 12h9"></path>',
+    missed: '<path d="M15 6l4 4-4 4"></path><path d="M19 10H7a3 3 0 0 0-3 3v3"></path>',
+    speaker: '<path d="M4 9.5h3l4-3.5v12l-4-3.5H4z"></path><path d="M15 9a4 4 0 0 1 0 6"></path>',
+    earpiece: '<path d="M4 9.5h3l4-3.5v12l-4-3.5H4z"></path>',
+    search: '<circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4.5 4.5"></path>'
+  };
+
+  function icon(name, size) {
+    return '<svg viewBox="0 0 24 24" aria-hidden="true"' + (size ? ' style="width:' + size + 'px;height:' + size + 'px"' : '') + '>' + icons[name] + '</svg>';
+  }
+
+  var contacts = [
+    { id: "c1", name: "Nika Farah", phone: "+1 415 555 0184", initials: "NF", tone: "blue", rule: "ring" },
+    { id: "c2", name: "Maya Chen", phone: "+1 415 555 0126", initials: "MC", tone: "purple", rule: "silent" },
+    { id: "c3", name: "Sam Wilson", phone: "+1 415 555 0199", initials: "SW", tone: "orange", rule: "muted" },
+    { id: "c4", name: "Ari Patel", phone: "+1 415 555 0172", initials: "AP", tone: "teal", rule: "ring" },
+    { id: "c5", name: "Leila Noor", phone: "+1 415 555 0140", initials: "LN", tone: "blue", rule: "ring" }
+  ];
+
+  var conversations = [
+    {
+      id: "m1", contactId: "c1", name: "Nika Farah", phone: "+1 415 555 0184", sim: "Personal", rule: "ring",
+      messages: [
+        { text: "Are we still on for coffee?", out: false, time: "16:12" },
+        { text: "Absolutely — see you at 4.", out: true, time: "16:14" }
+      ]
+    },
+    {
+      id: "m2", contactId: "c2", name: "Maya Chen", phone: "+1 415 555 0126", sim: "Travel", rule: "silent",
+      messages: [{ text: "The photos came through, thank you!", out: false, time: "Yesterday" }]
+    },
+    {
+      id: "m3", contactId: "c3", name: "Sam Wilson", phone: "+1 415 555 0199", sim: "Personal", rule: "muted",
+      messages: [{ text: "Call me when you get a chance.", out: false, time: "Mon" }]
+    }
+  ];
+
+  var calls = [
+    { name: "Nika Farah", phone: "+1 415 555 0184", initials: "NF", tone: "blue", direction: "incoming", when: "Today 16:02", duration: "4:06", sim: "Personal", speaker: true },
+    { name: "Maya Chen", phone: "+1 415 555 0126", initials: "MC", tone: "purple", direction: "outgoing", when: "Yesterday 11:40", duration: "1:38", sim: "Travel", speaker: false },
+    { name: "Unknown caller", phone: "+1 415 555 0108", initials: "?", tone: "teal", direction: "missed", when: "Monday 09:15", duration: "", sim: "Personal", speaker: null },
+    { name: "Ari Patel", phone: "+1 415 555 0172", initials: "AP", tone: "teal", direction: "outgoing", when: "Sunday 19:03", duration: "0:52", sim: "Personal", speaker: false }
+  ];
+
+  var state = { tab: "home", thread: null, query: "" };
+
+  var tabs = [
+    { id: "home", label: "Home", icon: "home" },
+    { id: "calls", label: "Calls", icon: "calls" },
+    { id: "messages", label: "Messages", icon: "messages" },
+    { id: "contacts", label: "Contacts", icon: "contacts" },
+    { id: "settings", label: "Settings", icon: "settings" }
+  ];
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (character) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character];
+    });
+  }
+
+  function avatar(item, size) {
+    var px = size || 44;
+    return '<span class="avatar ' + item.tone + '" style="width:' + px + 'px;height:' + px + 'px;font-size:' + Math.round(px * 0.32) + 'px" aria-hidden="true">' + esc(item.initials) + '</span>';
+  }
+
+  function rulePill(rule) {
+    if (rule === "muted") return '<span class="pill red">' + icon("bellOff", 11) + ' Muted</span>';
+    if (rule === "silent") return '<span class="pill orange">' + icon("bellSilent", 11) + ' Silent</span>';
+    return '<span class="pill">' + icon("bell", 11) + ' Ring</span>';
+  }
+
+  function directionIcon(direction) {
+    if (direction === "missed") return icon("missed", 13);
+    if (direction === "incoming") return icon("arrowIn", 13);
+    return icon("arrowOut", 13);
+  }
+
+  function renderHome() {
+    var recentCalls = calls.slice(0, 2).map(function (call) {
+      return '<div class="card"><div class="row">' + avatar({ initials: call.initials, tone: call.tone }, 40) +
+        '<div class="grow"><div class="name">' + esc(call.name) + '</div><div class="sub">' + esc(call.when) + (call.duration ? ' · ' + esc(call.duration) : '') + '</div></div>' +
+        '<span class="' + (call.direction === "missed" ? "pill red" : "pill green") + '">' + directionIcon(call.direction) + '</span>' +
+        '</div></div>';
+    }).join("");
+
+    var recentMessages = conversations.slice(0, 2).map(function (conversation) {
+      return '<div class="card"><div class="row">' + avatar({ initials: conversation.name.split(" ").map(function (p) { return p[0]; }).slice(0, 2).join(""), tone: conversation.id === "m1" ? "blue" : "purple" }, 40) +
+        '<div class="grow"><div class="name">' + esc(conversation.name) + '</div><div class="sub ellipsis">' + esc(conversation.messages[conversation.messages.length - 1].text) + '</div></div>' +
+        '<span class="tiny">' + esc(conversation.messages[conversation.messages.length - 1].time) + '</span>' +
+        '</div></div>';
+    }).join("");
+
+    return '<h2>Home</h2>' +
+      '<div class="conn"><span class="conn-icon">' + icon("search") + '</span>' +
+      '<div class="grow"><div class="name">Sample mode</div><div class="sub">Demo data only · Bluetooth pairing is unavailable on this web page</div></div>' +
+      '<span class="pill orange">Preview only</span></div>' +
+      '<div class="stats">' +
+      '<div class="stat"><b>' + calls.length + '</b><span>Calls</span></div>' +
+      '<div class="stat"><b>' + conversations.length + '</b><span>Messages</span></div>' +
+      '<div class="stat"><b>' + contacts.length + '</b><span>Contacts</span></div>' +
+      '</div>' +
+      '<h3>Recent calls</h3>' + recentCalls +
+      '<h3>Recent messages</h3>' + recentMessages +
+      '<p class="empty">Sample data · nothing leaves this page</p>';
+  }
+
+  function renderCalls() {
+    var rows = calls.map(function (call) {
+      return '<div class="card"><div class="row">' + avatar({ initials: call.initials, tone: call.tone }, 44) +
+        '<div class="grow"><div class="name">' + esc(call.name) + '</div>' +
+        '<div class="sub">' + directionIcon(call.direction) + ' ' + esc(call.when) + (call.duration ? ' · ' + esc(call.duration) : '') + '</div>' +
+        '<div class="tiny">' + esc(call.sim) + '</div></div>' +
+        (call.speaker === true ? '<span class="pill">' + icon("speaker", 11) + ' Speaker</span>' : '') +
+        '</div></div>';
+    }).join("");
+    return '<h2>Calls</h2>' + rows;
+  }
+
+  function renderMessages() {
+    var query = state.query.trim().toLowerCase();
+    var visible = conversations.filter(function (conversation) {
+      return !query || conversation.name.toLowerCase().indexOf(query) >= 0 || conversation.phone.toLowerCase().indexOf(query) >= 0;
+    });
+    if (!visible.length) return '<h2>Messages</h2>' + searchField("Search messages") + '<p class="empty">No conversations match “' + esc(state.query) + '”.</p>';
+    var rows = visible.map(function (conversation) {
+      var last = conversation.messages[conversation.messages.length - 1];
+      return '<button class="card" data-thread="' + conversation.id + '" style="width:100%;text-align:start;font:inherit;color:inherit;cursor:pointer">' +
+        '<div class="row">' + avatar({ initials: conversation.name.split(" ").map(function (p) { return p[0]; }).slice(0, 2).join(""), tone: conversation.id === "m1" ? "blue" : conversation.id === "m2" ? "purple" : "orange" }, 44) +
+        '<div class="grow"><div class="row"><div class="name grow">' + esc(conversation.name) + '</div><span class="tiny">' + esc(last.time) + '</span></div>' +
+        '<div class="sub ellipsis">' + esc(last.text) + '</div>' +
+        '<div class="row" style="gap:6px;margin-top:4px">' +
+        '<span class="tiny" style="color:var(--accent)">' + esc(conversation.sim) + '</span>' + rulePill(conversation.rule) +
+        '</div></div></div></button>';
+    }).join("");
+    return '<h2>Messages</h2>' + searchField("Search messages") + rows;
+  }
+
+  function renderThread() {
+    var conversation = conversations.filter(function (item) { return item.id === state.thread; })[0];
+    if (!conversation) { state.thread = null; return renderMessages(); }
+    var bubbles = conversation.messages.map(function (message) {
+      return '<div class="bubble ' + (message.out ? "out" : "in") + '">' + esc(message.text) + '<span class="time">' + esc(message.time) + '</span></div>';
+    }).join("");
+    return '<button class="back" data-back="1">‹ Messages</button>' +
+      '<div class="thread-head">' + avatar({ initials: conversation.name.split(" ").map(function (p) { return p[0]; }).slice(0, 2).join(""), tone: conversation.id === "m1" ? "blue" : conversation.id === "m2" ? "purple" : "orange" }, 38) +
+      '<div class="grow"><div class="name">' + esc(conversation.name) + '</div><div class="tiny">' + esc(conversation.phone) + ' · ' + esc(conversation.sim) + '</div></div>' + rulePill(conversation.rule) + '</div>' +
+      '<div class="bubbles" id="bubbles">' + bubbles + '</div>' +
+      '<form class="composer" id="composer"><input id="draft" type="text" placeholder="Text message" aria-label="Text message" autocomplete="off">' +
+      '<button class="send" type="submit" aria-label="Send">' + icon("arrowOut") + '</button></form>';
+  }
+
+  function searchField(placeholder) {
+    return '<input class="search" type="search" value="' + esc(state.query) + '" placeholder="' + esc(placeholder) + '" aria-label="' + esc(placeholder) + '" data-search="1">';
+  }
+
+  function renderContacts() {
+    var query = state.query.trim().toLowerCase();
+    var visible = contacts.filter(function (contact) {
+      return !query || contact.name.toLowerCase().indexOf(query) >= 0 || contact.phone.toLowerCase().indexOf(query) >= 0;
+    });
+    if (!visible.length) return '<h2>Contacts</h2>' + searchField("Search contacts") + '<p class="empty">No contacts match “' + esc(state.query) + '”.</p>';
+    var rows = visible.map(function (contact) {
+      return '<div class="card"><div class="row">' + avatar(contact, 44) +
+        '<div class="grow"><div class="name">' + esc(contact.name) + '</div><div class="sub">' + esc(contact.phone) + '</div></div>' +
+        rulePill(contact.rule) + '</div></div>';
+    }).join("");
+    return '<h2>Contacts</h2>' + searchField("Search contacts") + rows;
+  }
+
+  function renderSettings() {
+    return '<h2>Settings</h2>' +
+      '<div class="section-label">Connection</div>' +
+      '<div class="card">' +
+      settingRow("check", "Web preview", "Sample data only") +
+      settingRow("search", "Bluetooth pairing", "Use native iPhone app") +
+      settingRow("bell", "Notification rules", "3 set") +
+      '</div>' +
+      '<div class="section-label">Call audio</div>' +
+      '<div class="card">' +
+      settingRow("speaker", "Relay call audio to iPhone", "On") +
+      settingRow("earpiece", "Speaker during calls", "Available") +
+      settingRow("bell", "Reconnect tone", "On") +
+      '</div>' +
+      '<div class="section-label">Privacy &amp; data</div>' +
+      '<div class="card">' +
+      settingRow("check", "Copied data stays on this iPhone", "") +
+      settingRow("search", "Delete copied data", "") +
+      '</div>' +
+      '<div class="section-label">Language</div>' +
+      '<div class="card">' + settingRow("check", "English", "7 available") + '</div>';
+  }
+
+  function settingRow(iconName, title, value) {
+    return '<div class="setting-row"><span class="icon">' + icon(iconName) + '</span><span class="grow name" style="font-weight:600">' + esc(title) + '</span>' +
+      (value ? '<span class="value">' + esc(value) + '</span>' : '') + '</div>';
+  }
+
+  function renderTabs() {
+    var bar = document.getElementById("tabbar");
+    bar.innerHTML = tabs.map(function (tab) {
+      return '<button class="tab" role="tab" data-tab="' + tab.id + '" aria-selected="' + (state.tab === tab.id ? "true" : "false") + '">' +
+        icon(tab.icon) + '<span>' + tab.label + '</span></button>';
+    }).join("");
+  }
+
+  function render() {
+    var screen = document.getElementById("screen");
+    var html;
+    if (state.tab === "messages" && state.thread) html = renderThread();
+    else if (state.tab === "home") html = renderHome();
+    else if (state.tab === "calls") html = renderCalls();
+    else if (state.tab === "messages") html = renderMessages();
+    else if (state.tab === "contacts") html = renderContacts();
+    else html = renderSettings();
+
+    screen.innerHTML = html;
+    renderTabs();
+
+    var search = screen.querySelector("[data-search]");
+    if (search) {
+      search.addEventListener("input", function (event) {
+        state.query = event.target.value;
+        var focused = document.activeElement === search;
+        render();
+        if (focused) {
+          var next = document.querySelector("[data-search]");
+          if (next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
+        }
+      });
+    }
+
+    var composer = screen.querySelector("#composer");
+    if (composer) {
+      composer.addEventListener("submit", function (event) {
+        event.preventDefault();
+        var input = screen.querySelector("#draft");
+        var text = input ? input.value.trim() : "";
+        if (!text) return;
+        var conversation = conversations.filter(function (item) { return item.id === state.thread; })[0];
+        if (!conversation) return;
+        conversation.messages.push({ text: text, out: true, time: "Just now" });
+        render();
+        var bubbles = document.getElementById("bubbles");
+        if (bubbles) bubbles.scrollTop = bubbles.scrollHeight;
+      });
+    }
+  }
+
+  document.addEventListener("click", function (event) {
+    var tab = event.target.closest("[data-tab]");
+    if (tab) {
+      state.tab = tab.getAttribute("data-tab");
+      state.thread = null;
+      state.query = "";
+      render();
+      return;
+    }
+    var thread = event.target.closest("[data-thread]");
+    if (thread) {
+      state.thread = thread.getAttribute("data-thread");
+      state.query = "";
+      render();
+      return;
+    }
+    if (event.target.closest("[data-back]")) {
+      state.thread = null;
+      state.query = "";
+      render();
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
