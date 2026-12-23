@@ -143,7 +143,8 @@ test("pairing expiry is judged by each phone's own clock, never across devices",
   assert.ok(offer.length > 0, "expected createOffer");
   assert.doesNotMatch(offer, /android\.expiresAt\s*<=\s*Date\.now\(\)/, "the iPhone clock must not reject the Android QR");
   assert.doesNotMatch(offer, /Math\.min\(android\.expiresAt/, "the offer must not inherit the Android clock");
-  const answer = transport.slice(transport.indexOf("async acceptAnswer"), transport.indexOf("attachChannel("));
+  const answerStart = transport.indexOf("async acceptAnswer");
+  const answer = transport.slice(answerStart, transport.indexOf("attachChannel(channel)", answerStart));
   assert.ok(answer.length > 0, "expected acceptAnswer");
   assert.doesNotMatch(answer, /answer\.expiresAt\s*<=\s*now/, "the iPhone clock must not reject the Android answer");
   const endpoint = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
