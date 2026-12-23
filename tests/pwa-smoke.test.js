@@ -137,6 +137,19 @@ test("QR signaling compression round-trips the one-time offer payload", async ()
   assert.equal(wifiProtocol.fromBase64url(wifiProtocol.base64url(new Uint8Array([0, 1, 254, 255]))).join(","), "0,1,254,255");
 });
 
+test("pairing expiry is judged by each phone's own clock, never across devices", () => {
+  const transport = read("wifi-transport.js");
+  const offer = transport.slice(transport.indexOf("async createOffer"), transport.indexOf("waitForIce("));
+  assert.ok(offer.length > 0, "expected createOffer");
+  assert.doesNotMatch(offer, /android\.expiresAt\s*<=\s*Date\.now\(\)/, "the iPhone clock must not reject the Android QR");
+  assert.doesNotMatch(offer, /Math\.min\(android\.expiresAt/, "the offer must not inherit the Android clock");
+  const answer = transport.slice(transport.indexOf("async acceptAnswer"), transport.indexOf("attachChannel("));
+  assert.ok(answer.length > 0, "expected acceptAnswer");
+  assert.doesNotMatch(answer, /answer\.expiresAt\s*<=\s*now/, "the iPhone clock must not reject the Android answer");
+  const endpoint = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
+  assert.doesNotMatch(endpoint, /offer\.optLong\("expiresAt"\)\s+in/, "Android must not compare the iPhone timestamp with its own clock");
+});
+
 test("every modal dialog is attached before it is shown", () => {
   // WebKit throws "Element is not connected" for showModal() on a detached <dialog>, which left
   // the PWA camera scan unable to ever open.

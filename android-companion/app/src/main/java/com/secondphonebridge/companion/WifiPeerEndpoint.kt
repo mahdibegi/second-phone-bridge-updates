@@ -261,7 +261,7 @@ internal class WifiPeerEndpoint(
         offerContext = OfferContext(
             identity.pairingId,
             token.value,
-            offer.getLong("expiresAt"),
+            token.expiresAt,
             offer.getString("clientKey"),
             offer.getString("clientAgreeKey"),
             offer.optString("clientName", "iPhone"),
@@ -277,7 +277,7 @@ internal class WifiPeerEndpoint(
         offerContext = OfferContext(
             identity.pairingId,
             token.value,
-            offer.getLong("expiresAt"),
+            token.expiresAt,
             offer.getString("clientKey"),
             offer.getString("clientAgreeKey"),
             offer.optString("clientName", "iPhone"),
@@ -328,7 +328,8 @@ internal class WifiPeerEndpoint(
         require(offer.optString("pairingId") == identity.pairingId) { "The offer belongs to a different Android phone" }
         require(offer.optString("androidKey") == WifiPairingProtocol.encode(BridgeProtocol.rawPublicKey(identity.keyPair.public))) { "Android identity does not match the scanned QR" }
         require(offer.optString("token") == token.value && token.expiresAt > now) { "The one-time Android pairing QR expired" }
-        require(offer.optLong("expiresAt") in (now + 1)..token.expiresAt) { "The iPhone offer expired" }
+        // The iPhone stamps expiresAt with its own clock, so it is signed but never compared with
+        // this phone's clock: a few minutes of clock drift would otherwise reject a fresh offer.
         val sdp = offer.optString("sdp")
         require(sdp.isNotBlank() && sdp.length <= 48_000) { "The WebRTC offer is missing or too large" }
         val clientName = offer.optString("clientName", "iPhone").take(64)

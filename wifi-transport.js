@@ -309,8 +309,9 @@
       const tokenBytes = fromBase64url(android.token);
       const androidKeyBytes = fromBase64url(android.androidKey);
       if (tokenBytes.length !== 32 || androidKeyBytes.length !== 65 || androidKeyBytes[0] !== 4) throw new Error("The pairing QR contains invalid key material");
-      if (android.expiresAt <= Date.now()) throw new Error("The one-time Android QR has expired; create a fresh QR");
-      if (android.expiresAt > Date.now() + 15 * 60 * 1000) throw new Error("The pairing QR expiry is invalid");
+      // The Android phone owns the one-time token and enforces its lifetime by its own clock.
+      // Comparing its absolute expiry with this phone's clock would reject a QR made seconds ago
+      // whenever the two devices' clocks disagree, so freshness is checked on Android instead.
 
       this.closeConnection();
       this.androidQr = android;
@@ -341,7 +342,7 @@
         const sdp = peer.localDescription && peer.localDescription.sdp;
         if (!sdp || sdp.length > 48_000) throw new Error("The direct Wi-Fi offer is missing or too large");
         if (/\btyp relay\b/i.test(sdp)) throw new Error("A relay candidate was detected; relay connections are not allowed");
-        const expiresAt = Math.min(android.expiresAt, Date.now() + 90_000);
+        const expiresAt = Date.now() + 90_000;
         const clientName = identity.clientName.slice(0, 64);
         const digest = await root.crypto.subtle.digest("SHA-256", utf8(sdp));
         const signedBytes = makeSignatureBytes("offer", android.pairingId, android.token, android.androidKey, identity.signingPublic, identity.agreementPublic, expiresAt, clientName, sdp, digest);
@@ -406,13 +407,12 @@
       if (!this.peer || !this.session || !this.androidQr || !this.identity) throw new Error("Start a fresh pairing from the Android QR first");
       const answer = await decodeSignal(answerQr);
       const current = this.session;
-      const now = Date.now();
       if (answer.kind !== "spb-wifi-answer" || answer.pairingId !== current.pairingId || answer.token !== current.token ||
           answer.androidKey !== current.androidKey || answer.clientKey !== current.clientKey || answer.clientAgreeKey !== current.clientAgreeKey) {
         throw new Error("The answer QR does not match this Android pairing attempt");
       }
-      if (!Number.isSafeInteger(answer.expiresAt) || answer.expiresAt <= now || answer.expiresAt > current.expiresAt) {
-        throw new Error("The Android answer QR has expired or has an invalid expiry");
+      if (!Number.isSafeInteger(answer.expiresAt)) {
+        throw new Error("The Android answer QR has an invalid expiry");
       }
       if (typeof answer.sdp !== "string" || !answer.sdp || answer.sdp.length > 48_000) throw new Error("The Android answer is missing or too large");
       if (/\btyp relay\b/i.test(answer.sdp)) throw new Error("A relay candidate was detected; relay connections are not allowed");
