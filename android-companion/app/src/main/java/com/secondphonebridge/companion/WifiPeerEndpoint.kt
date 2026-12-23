@@ -177,6 +177,11 @@ internal class WifiPeerEndpoint(
     private val service: BridgeService,
     private val identity: BridgeProtocol.Identity
 ) {
+    private companion object {
+        /// PeerConnectionFactory.initialize() may only run once per process.
+        @Volatile private var globalsReady = false
+    }
+
     private data class PairingToken(val value: String, val expiresAt: Long)
     private data class OfferContext(
         val pairingId: String,
@@ -385,9 +390,14 @@ internal class WifiPeerEndpoint(
 
     private fun createPeerConnection(): PeerConnection {
         val peerFactory = factory ?: run {
-            PeerConnectionFactory.initialize(
-                PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions()
-            )
+            // initialize() is process-wide and must run exactly once; the service can be restarted
+            // after stop() disposed the previous factory, and a second call is not allowed.
+            if (!globalsReady) {
+                PeerConnectionFactory.initialize(
+                    PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions()
+                )
+                globalsReady = true
+            }
             PeerConnectionFactory.builder().createPeerConnectionFactory().also { factory = it }
         }
         val configuration = PeerConnection.RTCConfiguration(emptyList()).apply {

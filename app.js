@@ -1,0 +1,1024 @@
+"use strict";
+
+(function () {
+  const DATA = window.PhoneBridgeData;
+  const STORAGE_KEY = "phonebridge.pwa.workflows.v1";
+  const LANGUAGES = DATA.languages;
+  const strings = DATA.strings;
+  const wifiCopy = window.PhoneBridgeWifiCopy || {};
+  const wifiApi = window.PhoneBridgeWifi;
+  const appView = document.getElementById("app-view");
+  const tabbar = document.getElementById("tabbar");
+  const toast = document.getElementById("toast");
+  const mainTabs = ["home", "calls", "messages", "contacts", "settings"];
+  const tabIcons = {
+    home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"></path>',
+    calls: '<path d="M5 4h4l2 5-2.5 1.6a12 12 0 0 0 5 5L16 13l4 2v4a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 3 6.2 2 2 0 0 1 5 4z"></path>',
+    messages: '<path d="M4 5.5h16v11H9l-5 4v-4H4z"></path>',
+    contacts: '<circle cx="12" cy="8" r="3.5"></circle><path d="M4.5 20c.4-3.4 3.2-5.5 7.5-5.5s7.1 2.1 7.5 5.5"></path>',
+    settings: '<circle cx="12" cy="12" r="3"></circle><path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4m10.2 10.2 1.4 1.4m0-13-1.4 1.4M6.9 17.1l-1.4 1.4"></path>',
+    search: '<circle cx="10.8" cy="10.8" r="6.7"></circle><path d="m16 16 4.7 4.7"></path>',
+    list: '<rect x="4" y="3" width="16" height="18" rx="2"></rect><path d="M8 8h8M8 12h8M8 16h5"></path>',
+    back: '<path d="m15 18-6-6 6-6"></path>',
+    call: '<path d="M5 4h4l2 5-2.5 1.6a12 12 0 0 0 5 5L16 13l4 2v4a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 3 6.2 2 2 0 0 1 5 4z"></path>',
+    message: '<path d="M4 5.5h16v11H9l-5 4v-4H4z"></path>',
+    send: '<path d="m3 11 18-8-8 18-2-7z"></path><path d="M11 14 21 3"></path>',
+    clock: '<circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path>',
+    shield: '<path d="M12 3 19 6v5c0 5-3.2 8.4-7 10-3.8-1.6-7-5-7-10V6z"></path><path d="m9 12 2 2 4-4"></path>',
+    phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.3"></rect><path d="M10 18h4"></path>',
+    trash: '<path d="M4 7h16M10 11v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3"></path>',
+    chevron: '<path d="m9 18 6-6-6-6"></path>',
+    export: '<path d="M12 15V3m-4 4 4-4 4 4"></path><path d="M5 13v7h14v-7"></path>',
+    sun: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>',
+    moon: '<path d="M20.5 14A8.5 8.5 0 0 1 10 3.5 8.5 8.5 0 1 0 20.5 14z"></path>',
+    info: '<circle cx="12" cy="12" r="9"></circle><path d="M12 11v5m0-8h.01"></path>'
+  };
+
+  function icon(name, size) {
+    const path = tabIcons[name] || tabIcons.info;
+    const dimension = size || 20;
+    return '<svg viewBox="0 0 24 24" width="' + dimension + '" height="' + dimension + '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + '</svg>';
+  }
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (character) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character];
+    });
+  }
+
+  function detectLanguage() {
+    const preferred = (navigator.languages && navigator.languages[0]) || navigator.language || "en";
+    const code = preferred.toLowerCase();
+    if (code.startsWith("fa")) return "fa";
+    if (code.startsWith("ar")) return "ar";
+    if (code.startsWith("id")) return "id";
+    if (code.startsWith("zh")) return "zh-Hans";
+    if (code.startsWith("tr")) return "tr";
+    if (code.startsWith("ur")) return "ur";
+    return "en";
+  }
+
+  function seedDemo() {
+    const now = Date.now();
+    const sample = JSON.parse(JSON.stringify(DATA.sample));
+    sample.conversations.forEach(function (conversation) {
+      conversation.messages.forEach(function (message) {
+        message.date = now - message.minutesAgo * 60 * 1000;
+        delete message.minutesAgo;
+      });
+    });
+    sample.calls.forEach(function (call) {
+      call.date = now - call.minutesAgo * 60 * 1000;
+      delete call.minutesAgo;
+    });
+    return sample;
+  }
+
+  function validDemo(value) {
+    return value && Array.isArray(value.contacts) && Array.isArray(value.conversations) && Array.isArray(value.calls) &&
+      value.contacts.every(function (item) { return item && typeof item.name === "string" && typeof item.phone === "string"; }) &&
+      value.conversations.every(function (item) { return item && Array.isArray(item.messages); }) &&
+      value.calls.every(function (item) { return item && typeof item.date === "number"; });
+  }
+
+  function readPreferences() {
+    let saved = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    } catch (_) {
+      saved = {};
+    }
+    const language = LANGUAGES.some(function (item) { return item.code === saved.language; }) ? saved.language : detectLanguage();
+    const theme = ["system", "light", "dark"].includes(saved.theme) ? saved.theme : "system";
+    return {
+      language: language,
+      theme: theme,
+      sampleMode: saved.sampleMode === true,
+      demo: validDemo(saved.demo) ? saved.demo : seedDemo(),
+      recentSearches: Array.isArray(saved.recentSearches) ? saved.recentSearches.filter(function (value) { return typeof value === "string"; }).slice(0, 6) : [],
+      routes: [{ name: "home", data: {} }],
+      wifi: { phase: "disconnected", connected: false, paired: false, deviceName: "", detail: "" }
+    };
+  }
+
+  const state = readPreferences();
+  let activeWifiSignal = null;
+  const wifiTransport = wifiApi && wifiApi.WifiTransport ? new wifiApi.WifiTransport(function (snapshot) {
+    state.wifi = snapshot;
+    render();
+    if (snapshot.connected) {
+      if (activeWifiSignal) activeWifiSignal.finish();
+      activeWifiSignal = null;
+      showToast(t("wifiConnected"));
+    } else if (snapshot.phase === "error" && activeWifiSignal) {
+      activeWifiSignal.status.textContent = t("wifiError") + (snapshot.detail ? ": " + snapshot.detail : "");
+    }
+  }) : null;
+  const wifiRestore = wifiTransport ? wifiTransport.restore() : Promise.resolve(null);
+  let toastTimer = 0;
+  let installPrompt = null;
+  let lastFocusedKey = null;
+  let lastSelection = null;
+
+  function save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        language: state.language,
+        theme: state.theme,
+        sampleMode: state.sampleMode,
+        demo: state.demo,
+        recentSearches: state.recentSearches
+      }));
+    } catch (_) {
+      showToast(t("storageLimit"));
+    }
+  }
+
+  function t(key) {
+    const language = strings[state.language] || strings.en;
+    const localizedWifi = wifiCopy[state.language] || {};
+    return localizedWifi[key] || language[key] || (wifiCopy.en || {})[key] || strings.en[key] || key;
+  }
+
+  function locale() {
+    const found = LANGUAGES.find(function (item) { return item.code === state.language; });
+    return found ? found.locale : "en-US";
+  }
+
+  function setDocumentPreferences() {
+    const rtl = ["fa", "ar", "ur"].includes(state.language);
+    const systemDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const dark = state.theme === "dark" || (state.theme === "system" && systemDark);
+    document.documentElement.lang = state.language === "zh-Hans" ? "zh-Hans" : state.language;
+    document.documentElement.dir = rtl ? "rtl" : "ltr";
+    document.documentElement.dataset.theme = state.theme === "system" ? "" : state.theme;
+    document.querySelector('meta[name="theme-color"]').content = dark ? "#0d1219" : "#f4f6fa";
+    document.title = t("appName");
+    document.getElementById("brand-caption").textContent = t("tagline");
+    document.getElementById("header-search").setAttribute("aria-label", t("search"));
+    document.getElementById("header-search").title = t("search");
+    document.getElementById("mode-badge").textContent = state.sampleMode ? t("sampleMode") : "PWA";
+    document.getElementById("mode-badge").classList.toggle("is-sample", state.sampleMode);
+  }
+
+  function currentRoute() {
+    return state.routes[state.routes.length - 1];
+  }
+
+  function pushRoute(name, data) {
+    state.routes.push({ name: name, data: data || {} });
+    render();
+    appView.focus({ preventScroll: true });
+  }
+
+  function goBack() {
+    if (state.routes.length > 1) {
+      state.routes.pop();
+      render();
+    } else {
+      goTab("home");
+    }
+  }
+
+  function goTab(name) {
+    if (!mainTabs.includes(name)) return;
+    state.routes = [{ name: name, data: {} }];
+    render();
+    appView.focus({ preventScroll: true });
+  }
+
+  function openGlobalSearch(query) {
+    pushRoute("search", { query: query || "" });
+    requestAnimationFrame(function () {
+      const field = appView.querySelector('[data-focus-key="global-search"]');
+      if (field) field.focus({ preventScroll: true });
+    });
+  }
+
+  function showToast(message) {
+    toast.textContent = message;
+    toast.hidden = false;
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { toast.hidden = true; }, 3600);
+  }
+
+  function sampleData() {
+    return state.sampleMode ? state.demo : { contacts: [], conversations: [], calls: [] };
+  }
+
+  function contactFor(id) {
+    return sampleData().contacts.find(function (contact) { return contact.id === id; }) || null;
+  }
+
+  function conversationFor(id) {
+    return sampleData().conversations.find(function (conversation) { return conversation.id === id; }) || null;
+  }
+
+  function callFor(id) {
+    return sampleData().calls.find(function (call) { return call.id === id; }) || null;
+  }
+
+  function contactForCall(call) {
+    return call.contactId ? contactFor(call.contactId) : null;
+  }
+
+  function personName(item) {
+    const contact = item.contactId ? contactFor(item.contactId) : null;
+    return contact ? contact.name : (item.name || t("unknownCaller"));
+  }
+
+  function personPhone(item) {
+    const contact = item.contactId ? contactFor(item.contactId) : null;
+    return contact ? contact.phone : (item.phone || "");
+  }
+
+  function initialsFor(item) {
+    const contact = item.contactId ? contactFor(item.contactId) : item;
+    if (contact && contact.initials) return contact.initials;
+    return personName(item).split(/\s+/).filter(Boolean).slice(0, 2).map(function (part) { return part[0]; }).join("").toUpperCase();
+  }
+
+  function colorFor(item) {
+    const contact = item.contactId ? contactFor(item.contactId) : item;
+    return (contact && contact.color) || "blue";
+  }
+
+  function avatar(item, size) {
+    return '<span class="avatar tone-' + esc(colorFor(item)) + '" style="--avatar-size:' + (size || 44) + 'px" aria-hidden="true">' + esc(initialsFor(item)) + '</span>';
+  }
+
+  function escapeQuery(value) {
+    return String(value || "").trim().toLocaleLowerCase(locale());
+  }
+
+  function matches(value, query) {
+    return String(value || "").toLocaleLowerCase(locale()).includes(escapeQuery(query));
+  }
+
+  function dateText(value, includeTime) {
+    const options = includeTime ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "medium" };
+    try { return new Intl.DateTimeFormat(locale(), options).format(new Date(value)); } catch (_) { return new Date(value).toLocaleString(); }
+  }
+
+  function timeText(value) {
+    try { return new Intl.DateTimeFormat(locale(), { hour: "numeric", minute: "2-digit" }).format(new Date(value)); } catch (_) { return new Date(value).toLocaleTimeString(); }
+  }
+
+  function durationText(seconds) {
+    if (!seconds) return "—";
+    const minutes = Math.floor(seconds / 60);
+    const remainder = String(seconds % 60).padStart(2, "0");
+    return minutes + ":" + remainder;
+  }
+
+  function latestMessage(conversation) {
+    return conversation.messages.slice().sort(function (a, b) { return b.date - a.date; })[0] || null;
+  }
+
+  function notificationLabel(rule) {
+    return t(rule === "silent" ? "silent" : rule === "muted" ? "muted" : "ring");
+  }
+
+  function modeNotice() {
+    if (!state.sampleMode) return "";
+    return '<aside class="sample-banner"><span class="sample-banner-mark">' + icon("info", 18) + '</span><div><strong>' + esc(t("sampleOnly")) + '</strong><p>' + esc(t("sampleCopy")) + '</p></div></aside>';
+  }
+
+  function pageHeading(title, subtitle, action) {
+    return '<div class="page-heading"><div><p class="eyebrow">' + esc(t("appName")) + '</p><h1>' + esc(title) + '</h1>' + (subtitle ? '<p class="page-subtitle">' + esc(subtitle) + '</p>' : '') + '</div>' + (action || '') + '</div>';
+  }
+
+  function emptyState(message, extra) {
+    return '<section class="empty-state"><span class="empty-icon">' + icon("phone", 24) + '</span><h2>' + esc(message) + '</h2>' + (extra ? '<p>' + esc(extra) + '</p>' : '') + '</section>';
+  }
+
+  function connectionCard() {
+    const wifi = state.wifi || { phase: "disconnected", connected: false, paired: false, deviceName: "", detail: "" };
+    const busy = ["scanning", "negotiating", "offerReady", "authenticating"].includes(wifi.phase);
+    const statusText = wifi.connected ? t("wifiConnected") :
+      wifi.phase === "scanning" ? t("wifiScanning") :
+      wifi.phase === "negotiating" ? t("wifiCreatingOffer") :
+      wifi.phase === "offerReady" ? t("wifiWaiting") :
+      wifi.phase === "authenticating" ? t("wifiAuthenticating") :
+      wifi.phase === "error" ? t("wifiError") : t("wifiReady");
+    const note = wifi.detail || (wifi.connected ? t("wifiStatusConnected") : t("wifiSameNetwork"));
+    const controls = wifi.connected
+      ? '<button class="button button-secondary" type="button" data-action="wifi-disconnect">' + esc(t("wifiDisconnect")) + '</button>'
+      : '<button class="button button-primary" type="button" data-action="wifi-pair"' + (busy ? ' disabled' : '') + '>' + esc(t("wifiPair")) + '</button>';
+    return '<section class="connection-card" aria-labelledby="connection-title">' +
+      '<div class="connection-symbol" aria-hidden="true">' + icon("phone", 23) + '</div>' +
+      '<div class="connection-copy"><p class="card-kicker">' + esc(t("connection")) + '</p><h2 id="connection-title">' + esc(statusText) + '</h2>' +
+      '<p>' + esc(wifi.paired ? t("wifiPairedDevice").replace("{device}", wifi.deviceName || "Android") : t("wifiDescription")) + '</p></div>' +
+      '<span class="status-pill ' + (wifi.connected ? 'connected' : 'disconnected') + '"><span class="status-dot" aria-hidden="true"></span>' + esc(wifi.connected ? t("wifiConnected") : t("wifiDisconnected")) + '</span>' +
+      '<p class="connection-note">' + esc(note) + '</p><div class="wifi-actions">' + controls +
+      (wifi.paired ? '<button class="button button-danger" type="button" data-action="wifi-forget">' + esc(t("wifiForget")) + '</button>' : '') +
+      '</div></section>';
+  }
+
+  function installCard() {
+    const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+    if (standalone) return "";
+    return '<details class="install-card"><summary><span class="install-icon">' + icon("phone", 22) + '</span><span class="install-summary"><strong>' + esc(t("installTitle")) + '</strong><small>' + esc(t("installSteps")) + '</small></span>' + icon("chevron", 17) + '</summary><p>' + esc(t("installCopy")) + '</p>' + (installPrompt ? '<button type="button" class="button button-secondary" data-action="install">' + esc(t("installAction")) + '</button>' : '') + '</details>';
+  }
+
+  function recordRowButton(item, kind, title, subtitle, trailing) {
+    return '<button type="button" class="record-row" data-action="' + kind + '" data-id="' + esc(item.id) + '" aria-label="' + esc(title + (subtitle ? ", " + subtitle : "")) + '">' +
+      avatar(item, 46) + '<span class="record-copy"><strong>' + esc(title) + '</strong><small>' + esc(subtitle || "") + '</small></span>' +
+      (trailing || icon("chevron", 16)) + '</button>';
+  }
+
+  function renderHome() {
+    const data = sampleData();
+    const calls = data.calls.slice().sort(function (a, b) { return b.date - a.date; });
+    const conversations = data.conversations.slice().sort(function (a, b) { return (latestMessage(b) || {}).date - (latestMessage(a) || {}).date; });
+    const recentCalls = state.sampleMode && calls.length
+      ? calls.slice(0, 2).map(function (call) { return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true)); }).join("")
+      : emptyState(state.sampleMode ? t("emptyCalls") : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
+    const recentMessages = state.sampleMode && conversations.length
+      ? conversations.slice(0, 2).map(function (conversation) {
+        const message = latestMessage(conversation);
+        const contact = contactFor(conversation.contactId) || {};
+        return recordRowButton({ id: conversation.id, contactId: conversation.contactId }, "open-thread", contact.name || "", message ? message.text + " · " + timeText(message.date) : "");
+      }).join("")
+      : emptyState(state.sampleMode ? t("emptyMessages") : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
+
+    return '<section class="home-hero"><p class="eyebrow">' + esc(state.sampleMode ? t("sampleMode") : t("appName")) + '</p><h1>' + esc(t("greeting")) + '</h1><p class="hero-copy">' + esc(t("greetingSub")) + '</p></section>' +
+      connectionCard() + modeNotice() +
+      (state.sampleMode ? '<section class="stats-grid" aria-label="' + esc(t("sampleOnly")) + '"><article class="stat-card"><span>' + esc(t("callsCount")) + '</span><strong>' + data.calls.length + '</strong></article><article class="stat-card"><span>' + esc(t("messagesCount")) + '</span><strong>' + data.conversations.length + '</strong></article><article class="stat-card"><span>' + esc(t("contactsCount")) + '</span><strong>' + data.contacts.length + '</strong></article></section>' : '') +
+      '<section class="section-block"><div class="section-heading"><h2>' + esc(t("quickSearch")) + '</h2></div><div class="quick-actions"><button class="quick-action" type="button" data-action="go-search">' + icon("search", 20) + '<span>' + esc(t("search")) + '</span></button><button class="quick-action" type="button" data-action="go-call-log">' + icon("list", 20) + '<span>' + esc(t("callLog")) + '</span></button></div></section>' +
+      '<section class="section-block"><div class="section-heading"><h2>' + esc(t("recentCalls")) + '</h2><button class="text-button" type="button" data-action="go-tab" data-tab="calls">' + esc(t("seeAll")) + '</button></div>' + recentCalls + '</section>' +
+      '<section class="section-block"><div class="section-heading"><h2>' + esc(t("recentMessages")) + '</h2><button class="text-button" type="button" data-action="go-tab" data-tab="messages">' + esc(t("seeAll")) + '</button></div>' + recentMessages + '</section>' +
+      (!state.sampleMode ? '<section class="sample-cta"><div class="sample-cta-icon">' + icon("info", 19) + '</div><div class="sample-cta-copy"><strong>' + esc(t("sampleMode")) + '</strong><p>' + esc(t("sampleCopy")) + '</p></div><button class="button button-primary" type="button" data-action="enter-sample">' + esc(t("trySample")) + '</button></section>' : '') +
+      installCard();
+  }
+
+  function listSearch(value, focusKey, placeholder, searchAll) {
+    return '<div class="search-field-wrap"><label class="search-field"><span class="visually-hidden">' + esc(placeholder) + '</span>' + icon("search", 18) + '<input type="search" autocomplete="off" data-focus-key="' + esc(focusKey) + '" data-input="list-search" value="' + esc(value || "") + '" placeholder="' + esc(placeholder) + '"></label>' +
+      (searchAll && value ? '<button type="button" class="text-button" data-action="search-all" data-query="' + esc(value) + '">' + esc(t("searchAll")) + '</button>' : '') + '</div>';
+  }
+
+  function renderCalls(route) {
+    const query = route.data.query || "";
+    const data = sampleData();
+    const calls = data.calls.slice().sort(function (a, b) { return b.date - a.date; }).filter(function (call) {
+      return !query || matches(personName(call), query) || matches(personPhone(call), query);
+    });
+    const action = '<button type="button" class="button button-secondary heading-action" data-action="go-call-log">' + icon("list", 17) + '<span>' + esc(t("callLog")) + '</span></button>';
+    let body = "";
+    if (calls.length) body = '<div class="record-list">' + calls.map(function (call) {
+      return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true), '<span class="row-end">' + (call.direction === "missed" ? '<span class="missed-dot" aria-label="' + esc(t("missed")) + '"></span>' : icon("chevron", 16)) + '</span>');
+    }).join("") + '</div>';
+    else body = emptyState(state.sampleMode ? (query ? t("noResults") : t("emptyCalls")) : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
+    return pageHeading(t("calls"), state.sampleMode ? t("localBadge") : t("liveUnavailable"), action) + modeNotice() + listSearch(query, "calls-search", t("searchPlaceholder"), true) + body;
+  }
+
+  function renderMessages(route) {
+    const query = route.data.query || "";
+    const conversations = sampleData().conversations.slice().sort(function (a, b) { return (latestMessage(b) || {}).date - (latestMessage(a) || {}).date; }).filter(function (conversation) {
+      const contact = contactFor(conversation.contactId) || {};
+      return !query || matches(contact.name, query) || matches(contact.phone, query) || conversation.messages.some(function (message) { return matches(message.text, query); });
+    });
+    const action = '<button type="button" class="button button-primary heading-action" data-action="new-message">' + icon("message", 17) + '<span>' + esc(t("compose")) + '</span></button>';
+    let body = "";
+    if (conversations.length) body = '<div class="record-list">' + conversations.map(function (conversation) {
+      const contact = contactFor(conversation.contactId) || {};
+      const last = latestMessage(conversation) || {};
+      const rule = contact.rule || "ring";
+      return '<button type="button" class="record-row" data-action="open-thread" data-id="' + esc(conversation.id) + '">' + avatar({ contactId: conversation.contactId }, 46) +
+        '<span class="record-copy"><span class="record-top"><strong>' + esc(contact.name || "") + '</strong><time>' + esc(timeText(last.date)) + '</time></span><small class="ellipsis">' + esc(last.text || "") + '</small><span class="record-meta"><span>' + esc(conversation.sim || "") + '</span><span class="rule-chip rule-' + esc(rule) + '">' + esc(notificationLabel(rule)) + '</span></span></span>' + icon("chevron", 16) + '</button>';
+    }).join("") + '</div>';
+    else body = emptyState(state.sampleMode ? (query ? t("noResults") : t("emptyMessages")) : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
+    return pageHeading(t("messages"), state.sampleMode ? t("localBadge") : t("liveUnavailable"), action) + modeNotice() + listSearch(query, "messages-search", t("searchPlaceholder"), true) + body;
+  }
+
+  function renderContacts(route) {
+    const query = route.data.query || "";
+    const contacts = sampleData().contacts.slice().sort(function (a, b) { return a.name.localeCompare(b.name, locale()); }).filter(function (contact) {
+      return !query || matches(contact.name, query) || matches(contact.phone, query);
+    });
+    const body = contacts.length
+      ? '<div class="record-list">' + contacts.map(function (contact) {
+        return recordRowButton(contact, "open-contact", contact.name, contact.phone, '<span class="record-trailing"><span class="rule-chip rule-' + esc(contact.rule || "ring") + '">' + esc(notificationLabel(contact.rule || "ring")) + '</span>' + icon("chevron", 16) + '</span>');
+      }).join("") + '</div>'
+      : emptyState(state.sampleMode ? (query ? t("noResults") : t("emptyContacts")) : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
+    return pageHeading(t("contacts"), state.sampleMode ? t("localBadge") : t("liveUnavailable")) + modeNotice() + listSearch(query, "contacts-search", t("searchPlaceholder"), true) + body;
+  }
+
+  function renderThread(route) {
+    const conversation = conversationFor(route.data.id);
+    if (!conversation) return pageHeading(t("messages"), t("noRealData")) + emptyState(t("noRealData"), t("pairingUnavailable"));
+    const contact = contactFor(conversation.contactId) || {};
+    const messages = conversation.messages.slice().sort(function (a, b) { return a.date - b.date; });
+    return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' +
+      '<section class="thread-heading">' + avatar({ contactId: conversation.contactId }, 48) + '<div class="record-copy"><h1>' + esc(contact.name || "") + '</h1><small>' + esc(contact.phone || "") + '</small></div><span class="rule-chip rule-' + esc(contact.rule || "ring") + '">' + esc(notificationLabel(contact.rule || "ring")) + '</span></section>' +
+      modeNotice() + '<div class="thread-sim"><label for="thread-sim">' + esc(t("sim")) + '</label><select id="thread-sim" data-change="sim" data-id="' + esc(conversation.id) + '"><option' + (conversation.sim === "Personal" ? ' selected' : '') + '>Personal</option><option' + (conversation.sim === "Travel" ? ' selected' : '') + '>Travel</option></select><label for="thread-rule">' + esc(t("notificationRules")) + '</label><select id="thread-rule" data-change="rule" data-id="' + esc(contact.id) + '"><option value="ring"' + (contact.rule === "ring" ? ' selected' : '') + '>' + esc(t("ring")) + '</option><option value="silent"' + (contact.rule === "silent" ? ' selected' : '') + '>' + esc(t("silent")) + '</option><option value="muted"' + (contact.rule === "muted" ? ' selected' : '') + '>' + esc(t("muted")) + '</option></select><span>' + esc(t("sampleOnly")) + '</span></div>' +
+      '<section class="thread-messages" aria-label="' + esc(t("messages")) + '">' + messages.map(function (message) {
+        return '<article class="message-bubble ' + (message.out ? "outgoing" : "incoming") + '"><p>' + esc(message.text) + '</p><time>' + esc(dateText(message.date, true)) + '</time>' + (message.out ? '<small>' + esc(t("sampleOnly")) + '</small>' : '') + '</article>';
+      }).join("") + '</section>' +
+      '<form class="composer" data-form="send-message"><label class="visually-hidden" for="message-draft">' + esc(t("messagePlaceholder")) + '</label><textarea id="message-draft" rows="1" data-focus-key="message-draft" data-input="draft" placeholder="' + esc(t("messagePlaceholder")) + '"' + (route.data.draft ? ' value="' + esc(route.data.draft) + '"' : '') + '>' + esc(route.data.draft || "") + '</textarea><button class="send-button" type="submit" aria-label="' + esc(t("send")) + '">' + icon("send", 19) + '</button></form><p class="form-footnote">' + esc(t("sampleCopy")) + '</p>';
+  }
+
+  function renderContactDetail(route) {
+    const contact = contactFor(route.data.id);
+    if (!contact) return pageHeading(t("contacts"), t("noRealData")) + emptyState(t("noRealData"), t("pairingUnavailable"));
+    return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + modeNotice() +
+      '<section class="contact-profile"><div class="profile-avatar">' + avatar(contact, 82) + '</div><h1>' + esc(contact.name) + '</h1><p class="phone-number">' + esc(contact.phone) + '</p><div class="profile-actions"><button class="button button-secondary" type="button" data-action="demo-call" data-id="' + esc(contact.id) + '">' + icon("call", 17) + '<span>' + esc(t("call")) + '</span></button><button class="button button-primary" type="button" data-action="message-contact" data-id="' + esc(contact.id) + '">' + icon("message", 17) + '<span>' + esc(t("message")) + '</span></button></div></section>' +
+      '<section class="settings-card"><div class="setting-line"><div><strong>' + esc(t("notificationRules")) + '</strong><small>' + esc(t("sampleOnly")) + '</small></div><select aria-label="' + esc(t("notificationRules")) + '" data-change="rule" data-id="' + esc(contact.id) + '"><option value="ring"' + (contact.rule === "ring" ? ' selected' : '') + '>' + esc(t("ring")) + '</option><option value="silent"' + (contact.rule === "silent" ? ' selected' : '') + '>' + esc(t("silent")) + '</option><option value="muted"' + (contact.rule === "muted" ? ' selected' : '') + '>' + esc(t("muted")) + '</option></select></div></section>' +
+      '<aside class="notice-card"><span>' + icon("info", 18) + '</span><p>' + esc(t("demoCall")) + '</p></aside>';
+  }
+
+  function renderCompose(route) {
+    if (!state.sampleMode) {
+      return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("newMessage"), t("liveUnavailable")) + emptyState(t("noRealData"), t("pairingUnavailable")) + '<button class="button button-primary" type="button" data-action="enter-sample">' + esc(t("trySample")) + '</button>';
+    }
+    const contacts = state.demo.contacts;
+    const selected = route.data.contactId || "";
+    return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("newMessage"), t("sampleCopy")) + modeNotice() +
+      '<form class="compose-form" data-form="compose-message"><label for="compose-contact">' + esc(t("chooseContact")) + '</label><select id="compose-contact" required data-change="compose-contact"><option value="">' + esc(t("selectContact")) + '</option>' + contacts.map(function (contact) { return '<option value="' + esc(contact.id) + '"' + (selected === contact.id ? ' selected' : '') + '>' + esc(contact.name) + ' · ' + esc(contact.phone) + '</option>'; }).join("") + '</select><label for="compose-text">' + esc(t("message")) + '</label><textarea id="compose-text" rows="5" required data-focus-key="compose-text" data-input="compose-draft" placeholder="' + esc(t("messagePlaceholder")) + '">' + esc(route.data.text || "") + '</textarea><p class="form-footnote">' + esc(t("localSent")) + '</p><button class="button button-primary button-wide" type="submit">' + icon("send", 17) + '<span>' + esc(t("send")) + '</span></button></form>';
+  }
+
+  function pushRecentSearch(query) {
+    const value = String(query || "").trim();
+    if (value.length < 2) return;
+    state.recentSearches = state.recentSearches.filter(function (item) { return item.toLocaleLowerCase(locale()) !== value.toLocaleLowerCase(locale()); });
+    state.recentSearches.unshift(value);
+    state.recentSearches = state.recentSearches.slice(0, 6);
+    save();
+  }
+
+  function searchGroups(query) {
+    const data = sampleData();
+    if (!query || !state.sampleMode) return { messages: [], calls: [], contacts: [] };
+    const messages = [];
+    data.conversations.forEach(function (conversation) {
+      const contact = contactFor(conversation.contactId) || {};
+      conversation.messages.forEach(function (message) {
+        if (matches(message.text, query)) messages.push({ conversation: conversation, message: message, contact: contact });
+      });
+    });
+    messages.sort(function (a, b) { return b.message.date - a.message.date; });
+    return {
+      messages: messages.slice(0, 20),
+      calls: data.calls.filter(function (call) { return matches(personName(call), query) || matches(personPhone(call), query); }),
+      contacts: data.contacts.filter(function (contact) { return matches(contact.name, query) || matches(contact.phone, query); })
+    };
+  }
+
+  function searchResult(action, id, title, subtitle, iconName) {
+    return '<button type="button" class="search-result" data-action="' + action + '" data-id="' + esc(id) + '"><span class="search-result-icon">' + icon(iconName, 17) + '</span><span class="record-copy"><strong>' + esc(title) + '</strong><small>' + esc(subtitle || "") + '</small></span>' + icon("chevron", 15) + '</button>';
+  }
+
+  function renderSearch(route) {
+    const query = route.data.query || "";
+    const groups = searchGroups(query);
+    const hasResults = groups.messages.length || groups.calls.length || groups.contacts.length;
+    let content = '';
+    if (!query.trim()) {
+      content = state.recentSearches.length
+        ? '<div class="section-heading"><h2>' + esc(t("recentSearches")) + '</h2><button class="text-button" type="button" data-action="clear-searches">' + esc(t("clear")) + '</button></div><div class="recent-searches">' + state.recentSearches.map(function (term) { return '<button type="button" class="recent-search" data-action="use-recent" data-query="' + esc(term) + '">' + icon("clock", 15) + '<span>' + esc(term) + '</span></button>'; }).join("") + '</div>'
+        : emptyState(state.sampleMode ? t("searchAll") : t("noRealData"), state.sampleMode ? t("sampleCopy") : t("pairingUnavailable"));
+    } else if (!hasResults) {
+      content = emptyState(state.sampleMode ? t("noResults") : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
+    } else {
+      if (groups.messages.length) content += '<section class="search-group"><h2>' + esc(t("messages")) + '</h2>' + groups.messages.map(function (result) { return searchResult("search-thread", result.conversation.id, result.contact.name, result.message.text, "message"); }).join("") + '</section>';
+      if (groups.calls.length) content += '<section class="search-group"><h2>' + esc(t("calls")) + '</h2>' + groups.calls.map(function (call) { return searchResult("search-call", call.id, personName(call), t(call.direction) + " · " + dateText(call.date, true), "call"); }).join("") + '</section>';
+      if (groups.contacts.length) content += '<section class="search-group"><h2>' + esc(t("contacts")) + '</h2>' + groups.contacts.map(function (contact) { return searchResult("search-contact", contact.id, contact.name, contact.phone, "contacts"); }).join("") + '</section>';
+    }
+    return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("search"), t("searchAll")) + modeNotice() +
+      '<form class="global-search-form" data-form="global-search"><label class="search-field"><span class="visually-hidden">' + esc(t("searchPlaceholder")) + '</span>' + icon("search", 19) + '<input type="search" autocomplete="off" data-focus-key="global-search" data-input="global-query" value="' + esc(query) + '" placeholder="' + esc(t("searchPlaceholder")) + '"></label></form>' + content;
+  }
+
+  function callLogResults(route) {
+    let calls = sampleData().calls.slice();
+    const query = route.data.query || "";
+    const range = route.data.range || "all";
+    const now = Date.now();
+    calls = calls.filter(function (call) {
+      if (query && !matches(personName(call), query) && !matches(personPhone(call), query)) return false;
+      if (range === "week" && call.date < now - 7 * 86400000) return false;
+      if (range === "month" && call.date < now - 30 * 86400000) return false;
+      if (range === "custom") {
+        const from = route.data.from ? new Date(route.data.from + "T00:00:00").getTime() : -Infinity;
+        const to = route.data.to ? new Date(route.data.to + "T23:59:59.999").getTime() : Infinity;
+        if (call.date < from || call.date > to) return false;
+      }
+      return true;
+    });
+    return calls.sort(function (a, b) { return b.date - a.date; });
+  }
+
+  function renderCallLog(route) {
+    const range = route.data.range || "all";
+    const calls = callLogResults(route);
+    const options = [["all", "allDates"], ["week", "last7Days"], ["month", "last30Days"], ["custom", "customRange"]];
+    return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' +
+      pageHeading(t("callLog"), state.sampleMode ? t("localBadge") : t("liveUnavailable"), '<button type="button" class="button button-secondary heading-action" data-action="export-log"' + ((!state.sampleMode || !calls.length) ? ' disabled' : '') + '>' + icon("export", 17) + '<span>' + esc(t("export")) + '</span></button>') + modeNotice() +
+      '<div class="call-log-tools"><label class="field-label" for="call-range">' + esc(t("dateRange")) + '</label><select id="call-range" data-change="call-range">' + options.map(function (option) { return '<option value="' + option[0] + '"' + (range === option[0] ? ' selected' : '') + '>' + esc(t(option[1])) + '</option>'; }).join("") + '</select>' +
+      (range === "custom" ? '<div class="date-range-fields"><label>' + esc(t("from")) + '<input type="date" data-change="call-from" value="' + esc(route.data.from || "") + '"></label><label>' + esc(t("to")) + '<input type="date" data-change="call-to" value="' + esc(route.data.to || "") + '"></label></div>' : '') +
+      '<label class="field-label" for="call-log-search">' + esc(t("search")) + '</label><input id="call-log-search" class="plain-input" type="search" data-focus-key="call-log-search" data-input="call-log-query" value="' + esc(route.data.query || "") + '" placeholder="' + esc(t("searchPlaceholder")) + '"></div>' +
+      (calls.length ? '<div class="record-list">' + calls.map(function (call) { return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true) + (call.duration ? " · " + durationText(call.duration) : ""), '<span class="record-call-meta">' + esc(call.sim || "") + (call.usedSpeaker ? ' · ' + esc(t("speakerUsed")) : "") + '</span>'); }).join("") + '</div>' : emptyState(state.sampleMode ? t("noCallsRange") : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable")));
+  }
+
+  function renderCallDetail(route) {
+    const call = callFor(route.data.id);
+    if (!call) return pageHeading(t("callDetails"), t("noRealData")) + emptyState(t("noRealData"), t("pairingUnavailable"));
+    return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + modeNotice() +
+      '<section class="detail-card"><div class="detail-avatar">' + avatar(call, 76) + '</div><h1>' + esc(personName(call)) + '</h1><p class="phone-number">' + esc(personPhone(call)) + '</p><span class="direction-chip ' + (call.direction === "missed" ? "is-missed" : "") + '">' + icon("call", 15) + esc(t(call.direction)) + '</span>' +
+      '<p class="phone-number call-detail-date">' + esc(dateText(call.date, true)) + '</p><dl class="detail-list"><div><dt>' + esc(t("duration")) + '</dt><dd>' + esc(durationText(call.duration)) + '</dd></div><div><dt>' + esc(t("sim")) + '</dt><dd>' + esc(call.sim || "—") + '</dd></div>' + (call.usedSpeaker === true ? '<div><dt>' + esc(t("speakerUsed")) + '</dt><dd>✓</dd></div>' : '') + '</dl>' +
+      '<button class="button button-secondary button-wide" type="button" data-action="demo-call" data-id="' + esc(call.contactId || "") + '">' + icon("call", 17) + '<span>' + esc(t("call")) + '</span></button></section>';
+  }
+
+  function renderSettings() {
+    const languageOptions = LANGUAGES.map(function (item) { return '<option value="' + esc(item.code) + '"' + (item.code === state.language ? ' selected' : '') + '>' + esc(item.name) + '</option>'; }).join("");
+    const themes = [["system", "system"], ["light", "light"], ["dark", "dark"]].map(function (item) { return '<option value="' + item[0] + '"' + (state.theme === item[0] ? ' selected' : '') + '>' + esc(t(item[1])) + '</option>'; }).join("");
+    const modeButton = state.sampleMode
+      ? '<button class="button button-secondary button-wide" type="button" data-action="leave-sample">' + esc(t("leaveSample")) + '</button>'
+      : '<button class="button button-primary button-wide" type="button" data-action="enter-sample">' + esc(t("trySample")) + '</button>';
+    const dataControl = state.sampleMode
+      ? '<button class="button button-danger button-wide" type="button" data-action="clear-sample">' + icon("trash", 17) + '<span>' + esc(t("clearDemoData")) + '</span></button>'
+      : (state.recentSearches.length
+        ? '<p class="muted-note">' + esc(t("noCopiedData")) + '</p><button class="button button-secondary button-wide" type="button" data-action="clear-searches">' + esc(t("recentSearches")) + ' · ' + esc(t("clear")) + '</button>'
+        : '<p class="muted-note">' + esc(t("noCopiedData")) + '</p>');
+    return pageHeading(t("settings"), t("tagline")) + modeNotice() +
+      '<section class="settings-section"><h2>' + esc(t("connection")) + '</h2>' + connectionCard() + '</section>' +
+      '<section class="settings-section"><h2>' + esc(t("language")) + '</h2><div class="settings-card"><label class="setting-line" for="language-select"><span>' + icon("info", 18) + '<strong>' + esc(t("language")) + '</strong></span><select id="language-select" data-change="language">' + languageOptions + '</select></label></div></section>' +
+      '<section class="settings-section"><h2>' + esc(t("appearance")) + '</h2><div class="settings-card"><label class="setting-line" for="theme-select"><span>' + icon(state.theme === "dark" ? "moon" : "sun", 18) + '<strong>' + esc(t("appearance")) + '</strong></span><select id="theme-select" data-change="theme">' + themes + '</select></label></div></section>' +
+      '<section class="settings-section"><h2>' + esc(t("localData")) + '</h2><div class="settings-card"><p>' + esc(t("localDataCopy")) + '</p>' + dataControl + modeButton + '</div></section>' +
+      '<section class="settings-section"><h2>' + esc(t("privacy")) + '</h2><div class="settings-card"><p>' + esc(t("privacyCopy")) + '</p></div></section>' +
+      '<section class="settings-section"><h2>' + esc(t("platformLimits")) + '</h2><div class="settings-card limit-list"><p>' + esc(t("pairingLimit")) + '</p><p>' + esc(t("smsLimit")) + '</p><p>' + esc(t("callLimit")) + '</p><p>' + esc(t("notifyLimit")) + '</p><p>' + esc(t("filesLimit")) + '</p><p>' + esc(t("audioLimit")) + '</p><p>' + esc(t("storageLimit")) + '</p></div></section>' +
+      '<footer class="settings-footer"><span>' + esc(t("about")) + '</span><span>1.0 · PWA</span></footer>' + installCard();
+  }
+
+  function activeTabFor(name) {
+    if (name === "thread" || name === "compose") return "messages";
+    if (name === "contact-detail") return "contacts";
+    if (name === "call-log" || name === "call-detail") return "calls";
+    if (name === "search") return "home";
+    return mainTabs.includes(name) ? name : "home";
+  }
+
+  function renderTabs() {
+    const active = activeTabFor(currentRoute().name);
+    tabbar.setAttribute("aria-label", t("appName"));
+    tabbar.innerHTML = mainTabs.map(function (tab) {
+      const selected = active === tab;
+      return '<button type="button" class="nav-item' + (selected ? ' is-active' : '') + '" data-action="go-tab" data-tab="' + tab + '" aria-current="' + (selected ? "page" : "false") + '">' + icon(tab, 21) + '<span>' + esc(t(tab)) + '</span></button>';
+    }).join("");
+  }
+
+  function currentFocus() {
+    const active = document.activeElement;
+    if (!active || !active.dataset || !active.dataset.focusKey) return null;
+    let selection = null;
+    try { selection = [active.selectionStart, active.selectionEnd]; } catch (_) { selection = null; }
+    return { key: active.dataset.focusKey, selection: selection };
+  }
+
+  function render(preserveFocus) {
+    const focus = preserveFocus ? currentFocus() : null;
+    const route = currentRoute();
+    setDocumentPreferences();
+    let content;
+    switch (route.name) {
+      case "calls": content = renderCalls(route); break;
+      case "messages": content = renderMessages(route); break;
+      case "contacts": content = renderContacts(route); break;
+      case "settings": content = renderSettings(); break;
+      case "thread": content = renderThread(route); break;
+      case "contact-detail": content = renderContactDetail(route); break;
+      case "compose": content = renderCompose(route); break;
+      case "search": content = renderSearch(route); break;
+      case "call-log": content = renderCallLog(route); break;
+      case "call-detail": content = renderCallDetail(route); break;
+      default: content = renderHome(); break;
+    }
+    appView.innerHTML = content;
+    renderTabs();
+    if (focus) {
+      const next = Array.from(appView.querySelectorAll("[data-focus-key]")).find(function (element) { return element.dataset.focusKey === focus.key; });
+      if (next) {
+        next.focus({ preventScroll: true });
+        if (focus.selection && typeof next.setSelectionRange === "function") {
+          try { next.setSelectionRange(focus.selection[0], focus.selection[1]); } catch (_) { /* Some input types do not support selection. */ }
+        }
+      }
+    }
+  }
+
+  function enterSample() {
+    if (!state.sampleMode) {
+      state.sampleMode = true;
+      if (!validDemo(state.demo)) state.demo = seedDemo();
+      save();
+    }
+    state.routes = [{ name: "home", data: {} }];
+    render();
+  }
+
+  function leaveSample() {
+    state.sampleMode = false;
+    state.routes = [{ name: "home", data: {} }];
+    save();
+    render();
+  }
+
+  function openThread(id) {
+    if (!state.sampleMode || !conversationFor(id)) {
+      showToast(t("sampleUnavailable"));
+      return;
+    }
+    pushRoute("thread", { id: id, draft: "" });
+  }
+
+  function openContact(id) {
+    if (!state.sampleMode || !contactFor(id)) return;
+    pushRoute("contact-detail", { id: id });
+  }
+
+  function openCall(id) {
+    if (!state.sampleMode || !callFor(id)) return;
+    pushRoute("call-detail", { id: id });
+  }
+
+  function createOrFindConversation(contact) {
+    let conversation = state.demo.conversations.find(function (item) { return item.contactId === contact.id; });
+    if (!conversation) {
+      conversation = { id: "m-" + Date.now().toString(36), contactId: contact.id, sim: "Personal", messages: [] };
+      state.demo.conversations.push(conversation);
+    }
+    return conversation;
+  }
+
+  function sendSampleMessage(conversation, text) {
+    conversation.messages.push({ id: "msg-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text: text, out: true, date: Date.now(), sample: true });
+    save();
+  }
+
+  function exportCallLog() {
+    const route = currentRoute();
+    const calls = callLogResults(route);
+    if (!state.sampleMode || !calls.length) return;
+    const lines = [t("callLog"), t(route.data.range === "week" ? "last7Days" : route.data.range === "month" ? "last30Days" : route.data.range === "custom" ? "customRange" : "allDates"), ""];
+    calls.forEach(function (call) {
+      const parts = [dateText(call.date, true), personName(call) + " (" + personPhone(call) + ")", t(call.direction)];
+      if (call.duration) parts.push(durationText(call.duration));
+      if (call.sim) parts.push(call.sim);
+      if (call.usedSpeaker) parts.push(t("speakerUsed"));
+      parts.push(t("sampleOnly"));
+      lines.push(parts.join(" | "));
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "phonebridge-sample-call-log.txt";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+    showToast(t("shareFallback"));
+  }
+
+  function scanWifiQr(title, description) {
+    return new Promise(function (resolve, reject) {
+      if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        reject(new Error(t("wifiUnsupported")));
+        return;
+      }
+      if (typeof window.jsQR !== "function") {
+        reject(new Error("The bundled QR scanner did not load"));
+        return;
+      }
+      const dialog = document.createElement("dialog");
+      dialog.className = "wifi-dialog wifi-scan-dialog";
+      dialog.setAttribute("aria-labelledby", "wifi-scan-title");
+      dialog.innerHTML = '<form method="dialog" class="wifi-dialog-card"><div class="wifi-dialog-head"><div><p class="eyebrow">PhoneBridge · Wi-Fi</p><h2 id="wifi-scan-title"></h2></div><button class="wifi-close" type="submit" value="cancel" aria-label="Cancel">×</button></div><p class="wifi-dialog-copy"></p><div class="wifi-camera-frame"><video playsinline muted></video><div class="wifi-scan-guide" aria-hidden="true"></div></div><p class="wifi-dialog-status" role="status" aria-live="polite"></p><div class="wifi-dialog-actions"><button type="button" class="button button-secondary" data-scan-cancel></button></div></form>';
+      dialog.querySelector("h2").textContent = title;
+      dialog.querySelector(".wifi-dialog-copy").textContent = description;
+      dialog.querySelector("[data-scan-cancel]").textContent = t("wifiCancel");
+      const video = dialog.querySelector("video");
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      const status = dialog.querySelector(".wifi-dialog-status");
+      let stream = null;
+      let frame = 0;
+      let settled = false;
+      const cleanup = function () {
+        if (frame) cancelAnimationFrame(frame);
+        if (stream) stream.getTracks().forEach(function (track) { track.stop(); });
+        video.srcObject = null;
+        if (dialog.open) dialog.close();
+        dialog.remove();
+      };
+      const finish = function (error, value) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error); else resolve(value);
+      };
+      dialog.querySelector("[data-scan-cancel]").addEventListener("click", function () {
+        const error = new Error(t("wifiCancelled"));
+        error.name = "AbortError";
+        finish(error);
+      });
+      dialog.querySelector(".wifi-close").addEventListener("click", function () {
+        const error = new Error(t("wifiCancelled"));
+        error.name = "AbortError";
+        finish(error);
+      });
+      dialog.addEventListener("cancel", function (event) {
+        event.preventDefault();
+        const error = new Error(t("wifiCancelled"));
+        error.name = "AbortError";
+        finish(error);
+      });
+      dialog.addEventListener("close", function () {
+        if (!settled) {
+          const error = new Error(t("wifiCancelled"));
+          error.name = "AbortError";
+          settled = true;
+          cleanup();
+          reject(error);
+        }
+      }, { once: true });
+      // A modal dialog must be in the document before showModal(), otherwise WebKit throws
+      // "Element is not connected" and the camera never opens.
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } })
+        .then(function (media) {
+          stream = media;
+          video.srcObject = media;
+          return video.play();
+        })
+        .then(function () {
+          const scan = function () {
+            if (settled) return;
+            if (video.readyState >= 2 && video.videoWidth && context) {
+              canvas.width = video.videoWidth;
+              canvas.height = video.videoHeight;
+              context.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const image = context.getImageData(0, 0, canvas.width, canvas.height);
+              const result = window.jsQR(image.data, image.width, image.height, { inversionAttempts: "dontInvert" });
+              if (result && result.data) {
+                finish(null, result.data);
+                return;
+              }
+            }
+            frame = requestAnimationFrame(scan);
+          };
+          status.textContent = description;
+          scan();
+        })
+        .catch(function (error) {
+          finish(new Error(error && (error.name === "NotAllowedError" || error.name === "PermissionDeniedError") ? t("wifiCameraDenied") : (error.message || t("wifiCameraDenied"))));
+        });
+    });
+  }
+
+  function showWifiOffer(qrText) {
+    if (!wifiApi || !wifiApi.renderSignalDialog) throw new Error("The bundled QR creator did not load");
+    const onClose = function () {
+      if (wifiTransport && wifiTransport.snapshot().phase !== "connected") wifiTransport.disconnect();
+      activeWifiSignal = null;
+    };
+    wifiApi.renderSignalDialog(qrText, t("wifiOfferTitle"), t("wifiOfferHelp"), [
+      {
+        label: t("wifiCancel"),
+        onClose: onClose,
+        action: function (controls) {
+          controls.finish();
+          onClose();
+          showToast(t("wifiCancelled"));
+        }
+      },
+      {
+        label: t("wifiScanAnswer"),
+        primary: true,
+        action: async function (controls) {
+          controls.status.textContent = t("wifiAnswerHelp");
+          try {
+            const answer = await scanWifiQr(t("wifiAnswerTitle"), t("wifiAnswerHelp"));
+            await wifiTransport.acceptAnswer(answer);
+            controls.status.textContent = t("wifiAuthenticating");
+            return false;
+          } catch (error) {
+            if (error && error.name === "AbortError") {
+              controls.status.textContent = t("wifiWaiting");
+              return true;
+            }
+            controls.status.textContent = t("wifiError") + (error && error.message ? ": " + error.message : "");
+            throw error;
+          }
+        }
+      }
+    ]).then(function (handle) { activeWifiSignal = handle; }).catch(function (error) {
+      wifiTransport.fail(error.message || t("wifiError"));
+      showToast(t("wifiError") + (error.message ? ": " + error.message : ""));
+    });
+  }
+
+  async function startWifiPairing() {
+    if (!wifiTransport) {
+      showToast(t("wifiUnsupported"));
+      return;
+    }
+    wifiTransport.setPhase("scanning");
+    const scan = scanWifiQr(t("wifiScanTitle"), t("wifiScanHelp"));
+    try {
+      const pairingQr = await scan;
+      await wifiRestore;
+      const parsed = JSON.parse(pairingQr);
+      const deviceName = typeof parsed.deviceName === "string" ? parsed.deviceName : "Android";
+      if (!window.confirm(t("wifiConfirmDevice").replace("{device}", deviceName))) {
+        wifiTransport.disconnect();
+        showToast(t("wifiCancelled"));
+        return;
+      }
+      const offerQr = await wifiTransport.createOffer(pairingQr);
+      showWifiOffer(offerQr);
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        wifiTransport.disconnect();
+        return;
+      }
+      wifiTransport.fail(error && error.message ? error.message : t("wifiError"));
+      showToast(t("wifiError") + (error && error.message ? ": " + error.message : ""));
+    }
+  }
+
+  async function forgetWifiPairing() {
+    if (!wifiTransport || !window.confirm(t("wifiForgetConfirm"))) return;
+    if (activeWifiSignal) activeWifiSignal.finish();
+    activeWifiSignal = null;
+    try {
+      const result = await wifiTransport.forget();
+      showToast(t(result.remoteRevoked ? "wifiRemoteRevoked" : "wifiLocalForgotten"));
+    } catch (error) {
+      showToast(t("wifiError") + (error.message ? ": " + error.message : ""));
+    }
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && wifiTransport && wifiTransport.session && wifiTransport.session.authenticated && Date.now() - wifiTransport.session.lastPacket > 30_000) {
+      wifiTransport.fail("Wi-Fi heartbeat timed out while the PWA was inactive; reconnect with a fresh Android QR");
+    }
+  });
+
+  document.addEventListener("click", function (event) {
+    const button = event.target.closest("[data-action]");
+    if (!button || button.disabled) return;
+    const action = button.dataset.action;
+    const id = button.dataset.id;
+    if (action === "wifi-pair") startWifiPairing();
+    else if (action === "wifi-disconnect") {
+      wifiTransport.disconnect();
+      showToast(t("wifiDisconnected"));
+    }
+    else if (action === "wifi-forget") forgetWifiPairing();
+    else if (action === "go-tab") { event.preventDefault(); goTab(button.dataset.tab); }
+    else if (action === "go-search") openGlobalSearch("");
+    else if (action === "go-call-log") pushRoute("call-log", { range: "all", query: "" });
+    else if (action === "back") goBack();
+    else if (action === "enter-sample") enterSample();
+    else if (action === "leave-sample") leaveSample();
+    else if (action === "open-thread") openThread(id);
+    else if (action === "open-contact") openContact(id);
+    else if (action === "open-call" || action === "search-call") { if (action === "search-call") pushRecentSearch(currentRoute().data.query); openCall(id); }
+    else if (action === "search-thread") { pushRecentSearch(currentRoute().data.query); openThread(id); }
+    else if (action === "search-contact") { pushRecentSearch(currentRoute().data.query); openContact(id); }
+    else if (action === "search-all") openGlobalSearch(button.dataset.query || "");
+    else if (action === "new-message") pushRoute("compose", { contactId: "", text: "" });
+    else if (action === "message-contact") {
+      const contact = contactFor(id);
+      if (!contact) return;
+      const conversation = state.demo.conversations.find(function (item) { return item.contactId === id; });
+      if (conversation) openThread(conversation.id); else pushRoute("compose", { contactId: id, text: "" });
+    }
+    else if (action === "demo-call") showToast(t("demoCall"));
+    else if (action === "use-recent") {
+      const route = currentRoute();
+      route.data.query = button.dataset.query || "";
+      pushRecentSearch(route.data.query);
+      render();
+      const field = appView.querySelector('[data-focus-key="global-search"]');
+      if (field) field.focus({ preventScroll: true });
+    }
+    else if (action === "clear-searches") {
+      state.recentSearches = [];
+      save();
+      render();
+    }
+    else if (action === "export-log") exportCallLog();
+    else if (action === "clear-sample") {
+      if (window.confirm(t("clearDemoConfirm"))) {
+        state.demo = seedDemo();
+        state.recentSearches = [];
+        save();
+        state.routes = [{ name: "settings", data: {} }];
+        render();
+        showToast(t("clearDemoDone"));
+      }
+    }
+    else if (action === "install") {
+      if (installPrompt) {
+        installPrompt.prompt();
+        installPrompt.userChoice.finally(function () { installPrompt = null; render(); });
+      } else showToast(t("installCopy"));
+    }
+  });
+
+  document.addEventListener("input", function (event) {
+    const field = event.target;
+    if (!field.dataset.input) return;
+    const route = currentRoute();
+    if (field.dataset.input === "list-search") route.data.query = field.value;
+    else if (field.dataset.input === "global-query") route.data.query = field.value;
+    else if (field.dataset.input === "call-log-query") route.data.query = field.value;
+    else if (field.dataset.input === "draft") route.data.draft = field.value;
+    else if (field.dataset.input === "compose-draft") route.data.text = field.value;
+    render(true);
+  });
+
+  document.addEventListener("change", function (event) {
+    const control = event.target;
+    const change = control.dataset.change;
+    if (!change) return;
+    const route = currentRoute();
+    if (change === "language") state.language = control.value;
+    else if (change === "theme") state.theme = control.value;
+    else if (change === "rule" && state.sampleMode) {
+      const contact = state.demo.contacts.find(function (item) { return item.id === control.dataset.id; });
+      if (contact) contact.rule = control.value;
+    } else if (change === "sim" && state.sampleMode) {
+      const conversation = state.demo.conversations.find(function (item) { return item.id === control.dataset.id; });
+      if (conversation) conversation.sim = control.value;
+    } else if (change === "compose-contact") route.data.contactId = control.value;
+    else if (change === "call-range") route.data.range = control.value;
+    else if (change === "call-from") route.data.from = control.value;
+    else if (change === "call-to") route.data.to = control.value;
+    save();
+    render();
+  });
+
+  document.addEventListener("submit", function (event) {
+    const form = event.target;
+    const type = form.dataset.form;
+    if (!type) return;
+    event.preventDefault();
+    const route = currentRoute();
+    if (type === "global-search") {
+      pushRecentSearch(route.data.query);
+      render();
+    } else if (type === "send-message") {
+      if (!state.sampleMode) { showToast(t("sampleUnavailable")); return; }
+      const text = String(route.data.draft || "").trim();
+      const conversation = conversationFor(route.data.id);
+      if (!text || !conversation) return;
+      sendSampleMessage(conversation, text);
+      route.data.draft = "";
+      render();
+      showToast(t("localSent"));
+      appView.scrollTop = appView.scrollHeight;
+    } else if (type === "compose-message") {
+      if (!state.sampleMode) { showToast(t("sampleUnavailable")); return; }
+      const contact = contactFor(route.data.contactId);
+      const text = String(route.data.text || "").trim();
+      if (!contact || !text) return;
+      const conversation = createOrFindConversation(contact);
+      sendSampleMessage(conversation, text);
+      state.routes.pop();
+      state.routes.push({ name: "thread", data: { id: conversation.id, draft: "" } });
+      render();
+      showToast(t("localSent"));
+    }
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && state.routes.length > 1) goBack();
+  });
+
+  window.addEventListener("beforeinstallprompt", function (event) {
+    event.preventDefault();
+    installPrompt = event;
+    if (currentRoute().name === "home" || currentRoute().name === "settings") render();
+  });
+  window.addEventListener("appinstalled", function () { installPrompt = null; render(); });
+
+  window.addEventListener("storage", function (event) {
+    if (event.key !== STORAGE_KEY) return;
+    const updated = readPreferences();
+    state.language = updated.language;
+    state.theme = updated.theme;
+    state.sampleMode = updated.sampleMode;
+    state.demo = updated.demo;
+    state.recentSearches = updated.recentSearches;
+    render();
+  });
+
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(function () {});
+  }
+
+  render();
+})();

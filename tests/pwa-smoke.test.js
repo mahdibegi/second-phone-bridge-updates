@@ -1,0 +1,126 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+const root = path.resolve(__dirname, "..");
+const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
+const data = require("../app-data.js");
+const wifiCopy = require("../wifi-copy.js");
+const wifiProtocol = require("../wifi-transport.js").protocol;
+
+test("manifest declares a standalone app and a real PNG icon", () => {
+  const manifest = JSON.parse(read("manifest.webmanifest"));
+  assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.start_url, "./");
+  assert.ok(manifest.name);
+  assert.ok(manifest.icons.length > 0);
+  for (const icon of manifest.icons) {
+    const bytes = fs.readFileSync(path.join(root, icon.src.replace(/^\.\//, "")));
+    assert.equal(icon.type, "image/png");
+    assert.deepEqual([...bytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  }
+});
+
+test("HTML links the PWA assets and provides accessible app navigation roots", () => {
+  const html = read("index.html");
+  assert.match(html, /rel="manifest" href="\.\/manifest\.webmanifest"/);
+  assert.match(html, /rel="apple-touch-icon"/);
+  assert.match(html, /viewport-fit=cover/);
+  assert.match(html, /apple-mobile-web-app-capable/);
+  assert.match(html, /src="\.\/vendor\/jsQR\.js"/);
+  assert.match(html, /src="\.\/vendor\/qrcode\.js"/);
+  assert.match(html, /src="\.\/wifi-copy\.js"/);
+  assert.match(html, /src="\.\/wifi-transport\.js"/);
+  assert.match(html, /src="\.\/app-data\.js"/);
+  assert.match(html, /src="\.\/app\.js"/);
+  assert.match(html, /id="app-view"/);
+  assert.match(html, /id="tabbar"/);
+  assert.match(html, /aria-live="polite"/);
+});
+
+test("every supported language has the same complete workflow copy", () => {
+  const keys = Object.keys(data.strings.en).sort();
+  assert.deepEqual(data.languages.map((item) => item.code), ["en", "fa", "ar", "id", "zh-Hans", "tr", "ur"]);
+  for (const language of data.languages) {
+    assert.deepEqual(Object.keys(data.strings[language.code]).sort(), keys, `${language.code} translation is incomplete`);
+  }
+});
+
+test("every language has complete secure Wi-Fi pairing copy", () => {
+  assert.deepEqual(Object.keys(wifiCopy).sort(), data.languages.map((item) => item.code).sort());
+  const keys = Object.keys(wifiCopy.en).sort();
+  for (const language of data.languages) {
+    assert.deepEqual(Object.keys(wifiCopy[language.code]).sort(), keys, `${language.code} Wi-Fi copy is incomplete`);
+  }
+});
+
+test("PWA has the requested routes and explicitly separated sample-only actions", () => {
+  const app = read("app.js");
+  for (const route of ["home", "calls", "messages", "contacts", "settings", "search", "call-log"]) {
+    assert.ok(app.includes(`name: "${route}"`) || app.includes(`case "${route}"`), `Missing ${route} route`);
+  }
+  assert.match(app, /state\.sampleMode \? state\.demo/);
+  assert.match(app, /state\.sampleMode = true/);
+  assert.match(app, /state\.sampleMode = false/);
+  assert.match(app, /showToast\(t\("localSent"\)\)/);
+  assert.match(app, /showToast\(t\("demoCall"\)\)/);
+  assert.match(app, /phonebridge-sample-call-log\.txt/);
+});
+
+test("direct Wi-Fi transport authenticates before reporting connected and configures no relay", () => {
+  const transport = read("wifi-transport.js");
+  assert.match(transport, /iceServers:\s*\[\]/);
+  assert.match(transport, /auth\.ready/);
+  assert.match(transport, /async handleAuthReady/);
+  const authReady = transport.indexOf("async handleAuthReady");
+  const connected = transport.indexOf('this.setPhase("connected")');
+  assert.ok(authReady >= 0 && connected > authReady, "connected is reached only after the authenticated ready proof");
+  assert.match(transport, /AES-GCM/);
+  assert.match(transport, /ECDH/);
+  assert.match(transport, /iceTransportPolicy: "all"/);
+});
+
+test("QR signaling compression round-trips the one-time offer payload", async () => {
+  const offer = { v: 1, kind: "spb-wifi-offer", pairingId: "pair", sdp: "candidate:1 1 udp 2122260223 192.168.1.2 54545 typ host\\r\\n".repeat(30) };
+  const qr = await wifiProtocol.encodeSignal(offer, "spb-wifi-offer-z");
+  assert.ok(qr.length < 2900);
+  assert.deepEqual(await wifiProtocol.decodeSignal(qr), offer);
+  assert.equal(wifiProtocol.fromBase64url(wifiProtocol.base64url(new Uint8Array([0, 1, 254, 255]))).join(","), "0,1,254,255");
+});
+
+test("every modal dialog is attached before it is shown", () => {
+  // WebKit throws "Element is not connected" for showModal() on a detached <dialog>, which left
+  // the PWA camera scan unable to ever open.
+  const sources = [read("app.js"), read("wifi-transport.js")];
+  for (const source of sources) {
+    const showIndex = source.indexOf(".showModal()");
+    assert.ok(showIndex > 0, "expected a modal dialog");
+    const before = source.slice(0, showIndex);
+    const createIndex = before.lastIndexOf('createElement("dialog")');
+    assert.ok(createIndex >= 0, "every modal dialog should be created with createElement");
+    const appended = before.lastIndexOf("appendChild(dialog)", showIndex);
+    assert.ok(appended > createIndex, "a dialog must be appended to the document before showModal()");
+  }
+});
+
+test("offline shell caches every workflow asset and excludes API paths", () => {
+  const worker = read("sw.js");
+  for (const pathName of ["./index.html", "./app.css", "./app.js", "./app-data.js", "./wifi-copy.js", "./wifi-transport.js", "./vendor/jsQR.js", "./vendor/qrcode.js", "./manifest.webmanifest", "./icons/phone-bridge-1024.png"]) {
+    assert.ok(worker.includes(pathName), `Missing precached shell path ${pathName}`);
+  }
+  assert.match(worker, /url\.pathname\.includes\("\/api\/"\)/);
+  assert.ok(fs.existsSync(path.join(root, "sample-preview.html")));
+});
+
+test("styles account for iPhone safe areas, RTL, accessibility and small screens", () => {
+  const css = read("app.css");
+  assert.match(css, /env\(safe-area-inset-top/);
+  assert.match(css, /env\(safe-area-inset-bottom/);
+  assert.match(css, /prefers-reduced-motion/);
+  assert.match(css, /focus-visible/);
+  assert.match(css, /dir="rtl"/);
+  assert.match(css, /max-width: 360px/);
+});
