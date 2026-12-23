@@ -19,7 +19,7 @@ const SHELL_URLS = [
 ];
 
 self.addEventListener("install", (event) => {
-  // No skipWaiting() here on purpose: a new shell waits until the user accepts it from the page.
+  // Deliberately no immediate takeover: a new shell waits until the user accepts it from the page.
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then((cache) => cache.addAll(SHELL_URLS))
