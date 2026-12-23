@@ -103,7 +103,7 @@
     <string name="wifi_pairing_failed">Wi-Fi pairing failed</string>
     <string name="wifi_qr_failed">Could not render the signaling QR. Retry with a fresh pairing code.</string>
     <string name="wifi_answer_instructions">Scan this answer QR with the iPhone PWA to finish direct signaling and authenticate the encrypted connection.</string>
-    <string name="wifi_pairing_instructions">Scan this one-time QR from PhoneBridge on the iPhone. After the iPhone displays its offer QR, scan it using the button on this screen.</string>
+    <string name="wifi_pairing_instructions">This is the Wi‑Fi code for the iPhone PWA, not the Bluetooth pairing QR. Open PhoneBridge on the iPhone, tap Pair, and point its camera at this code. Android then scans the offer QR the iPhone shows.</string>
     <string name="wifi_answer_qr_title">Return answer QR to iPhone</string>
     <string name="wifi_pairing_qr_title">One-time Wi-Fi pairing QR</string>
     <string name="wifi_scan_offer_prompt">Scan the PhoneBridge offer QR shown on the iPhone</string>

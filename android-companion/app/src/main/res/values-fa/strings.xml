@@ -103,7 +103,7 @@
     <string name="wifi_pairing_failed">اتصال Wi‑Fi ناموفق بود</string>
     <string name="wifi_qr_failed">ساخت QR سیگنالینگ ممکن نشد. با کد اتصال تازه دوباره تلاش کنید.</string>
     <string name="wifi_answer_instructions">این QR پاسخ را با PWA آیفون اسکن کنید تا signaling مستقیم کامل و اتصال رمزگذاری‌شده احراز هویت شود.</string>
-    <string name="wifi_pairing_instructions">این QR یک‌بارمصرف را با PhoneBridge در آیفون اسکن کنید. پس از نمایش QR پیشنهاد در آیفون، آن را با دکمهٔ همین صفحه اسکن کنید.</string>
+    <string name="wifi_pairing_instructions">این کد Wi‑Fi برای PWA آیفون است، نه QR جفت‌سازی Bluetooth. PhoneBridge را در آیفون باز کنید، «اتصال» را بزنید و دوربین آن را به این کد بگیرید. سپس Android همان QR پیشنهاد را اسکن می‌کند.</string>
     <string name="wifi_answer_qr_title">برگرداندن QR پاسخ به آیفون</string>
     <string name="wifi_pairing_qr_title">QR یک‌بارمصرف اتصال Wi‑Fi</string>
     <string name="wifi_scan_offer_prompt">QR پیشنهاد PhoneBridge نمایش‌داده‌شده در آیفون را اسکن کنید</string>

@@ -828,7 +828,17 @@
     try {
       const pairingQr = await scan;
       await wifiRestore;
-      const parsed = JSON.parse(pairingQr);
+      if (/^spb:\/\/pair/i.test(pairingQr.trim())) {
+        // This is the legacy Bluetooth pairing QR. It carries no Wi-Fi pairing token, so say so
+        // instead of failing with a raw JSON parse error.
+        throw new Error(t("wifiWrongCode"));
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(pairingQr);
+      } catch (_) {
+        throw new Error(t("wifiWrongCode"));
+      }
       const deviceName = typeof parsed.deviceName === "string" ? parsed.deviceName : "Android";
       if (!window.confirm(t("wifiConfirmDevice").replace("{device}", deviceName))) {
         wifiTransport.disconnect();

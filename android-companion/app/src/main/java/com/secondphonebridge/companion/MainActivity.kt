@@ -116,7 +116,7 @@ class MainActivity : Activity() {
         }
         buildScreen()
         refreshRoleButton()
-        if (hasBasePermissions()) startBridgeService()
+        startBridgeService()
     }
 
     override fun onStart() {
@@ -847,7 +847,7 @@ class MainActivity : Activity() {
         try {
             identity = BridgeProtocol.loadOrCreateIdentity(this)
             identityError = null
-            if (hasBasePermissions()) startBridgeService()
+            startBridgeService()
             renderContent()
         } catch (error: Exception) {
             identityError = error.localizedMessage ?: error.javaClass.simpleName
@@ -935,9 +935,16 @@ class MainActivity : Activity() {
     }
 
     private fun startBridgeService() {
-        if (!hasBasePermissions() || identity == null) return
+        // The Wi-Fi pairing path needs no Bluetooth, contact or call permission, so the service is
+        // started whenever an identity exists and reports whatever is missing itself.
+        if (identity == null) return
         val intent = Intent(this, BridgeService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        } catch (error: Exception) {
+            connectionMessage = error.localizedMessage ?: getString(R.string.starting_bridge)
+            renderContent()
+        }
     }
 
     private fun receivedFiles(): List<java.io.File> {

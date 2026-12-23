@@ -21,6 +21,7 @@ import android.bluetooth.le.AdvertiseSettings
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -38,17 +39,52 @@ class BridgeService : Service() {
     // public surface of this service.
     internal lateinit var wifi: WifiPeerEndpoint
         private set
+    @Volatile private var foregroundRestriction: String? = null
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification("Waiting for iPhone connection"))
-        bridge = BridgePeripheral(this)
-        wifi = WifiPeerEndpoint(this, BridgeProtocol.loadOrCreateIdentity(applicationContext))
+        promoteToForeground(buildNotification("Waiting for iPhone connection"))
+        try {
+            bridge = BridgePeripheral(this)
+            wifi = WifiPeerEndpoint(this, BridgeProtocol.loadOrCreateIdentity(applicationContext))
+        } catch (error: Exception) {
+            // A locked or broken KeyStore must not take the whole app down.
+            updateStatus(error.localizedMessage ?: "The secure pairing key could not be opened")
+            stopSelf()
+            return
+        }
         current = this
         bridge.start()
         updateWifiStatus("Ready for a fresh secure Wi-Fi pairing QR", false)
+        foregroundRestriction?.let { reason ->
+            updateWifiStatus("Android kept the bridge off the foreground list: $reason", false)
+        }
     }
+
+    /**
+     * Android 14 refuses a `connectedDevice` foreground service unless a Bluetooth permission is
+     * granted, and a refusal here used to crash the app on launch for anyone who only wanted the
+     * Wi-Fi pairing. The service therefore asks for the weakest type it is allowed to use.
+     */
+    private fun promoteToForeground(notification: Notification) {
+        val type = when {
+            canUseConnectedDevice() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            else -> 0
+        }
+        try {
+            if (type != 0) startForeground(NOTIFICATION_ID, notification, type)
+            else startForeground(NOTIFICATION_ID, notification)
+        } catch (error: Exception) {
+            foregroundRestriction = error.localizedMessage ?: "foreground service type not permitted"
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun canUseConnectedDevice(): Boolean = Build.VERSION.SDK_INT < 31 ||
+        checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -63,8 +99,8 @@ class BridgeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        wifi.stop()
-        bridge.stop()
+        if (::wifi.isInitialized) wifi.stop()
+        if (::bridge.isInitialized) bridge.stop()
         if (current === this) current = null
         super.onDestroy()
     }
