@@ -82,7 +82,7 @@ internal object UpdateChecker {
                     Result.UpToDate
                 } else {
                     install(context, apk)
-                    Result.Downloaded(apk, info.versionName, info.versionCode)
+                    Result.Downloaded(apk, info.versionName ?: "", info.versionCode)
                 }
             } catch (error: Exception) {
                 Result.Failed(error.localizedMessage ?: "Could not download the update")
