@@ -67,6 +67,55 @@ jobs:
             android-companion/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
 
+  launch-diagnostics:
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+
+      - name: Build the debug APK
+        working-directory: android-companion
+        run: bash ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Install and launch on an Android 12 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install -r android-companion/app/build/outputs/apk/debug/app-debug.apk
+            adb logcat -c
+            adb shell am start -W -n com.secondphonebridge.companion/.MainActivity || true
+            sleep 12
+            adb logcat -d > launch-logcat.txt
+            adb logcat -d -b crash > crash-log.txt || true
+            echo "===== CRASH BUFFER ====="
+            cat crash-log.txt
+
+      - name: Upload launch logcat
+        uses: actions/upload-artifact@v4
+        with:
+          name: launch-logcat
+          path: |
+            launch-logcat.txt
+            crash-log.txt
+          if-no-files-found: error
+
   publish-release:
     runs-on: ubuntu-latest
     needs: build
