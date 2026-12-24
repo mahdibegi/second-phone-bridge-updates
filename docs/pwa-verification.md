@@ -1,6 +1,6 @@
 # PWA Verification Report
 
-Status: the one-scan PWA/Android Wi-Fi pairing, temporary HTTPS signaling service, authenticated live-data sync, SMS/call requests and Wi-Fi file transfer are implemented in source. Node and Android build/test tasks have not run in this turn; Upstash values are not configured (single-instance fallback is available), and no real-iPhone/Android pairing, network interruption or physical-device accessibility check has been performed. The secure Wi-Fi milestone is not hardware-verified.
+Status: the one-scan PWA/Android Wi-Fi pairing, temporary HTTPS signaling service, authenticated live-data sync, SMS/call requests and Wi-Fi file transfer are implemented in source. The PWA syntax/test workflow passed on commit `624f5ed`; the Android and iOS build workflows passed on commit `bc66882`. No real-iPhone/Android pairing, network interruption, permission or physical-device accessibility check has been performed. The secure Wi-Fi milestone is not hardware-verified.
 
 | Feature | Procedure | Actual result | Status |
 |---|---|---|---|

@@ -1,6 +1,6 @@
 # Test report — Android companion 1.3
 
-This is a historical report for the checks run on commit `c3c0166`; it does not cover the newer Wi-Fi pairing, file-transfer hardening or uncommitted working-tree changes. It only lists checks that were actually executed, and says plainly what was not.
+This report only lists checks that were actually executed. The newest Android workflow run for commit `bc66882` passed unit tests and produced APK/AAB outputs; the historical table below covers the earlier `c3c0166` run and does not replace device testing.
 
 ## Executed
 
@@ -35,7 +35,8 @@ Anything not in the "Executed" table is unverified.
 ## First things to check by hand
 
 1. Install a release APK signed with the same key as any existing installation, or install `app-debug.apk` on an Android 10+ phone; the app opens on Home with both cards.
-2. Configure the PWA's Upstash-backed HTTPS signaling service. **Secure Wi-Fi** → Android displays
+2. Use the PWA HTTPS signaling service. It can run with its single-instance fallback; configure
+   Upstash only for multi-instance deployment. **Secure Wi-Fi** → Android displays
    one QR; the iPhone scans it once and approves the Android name and fingerprint. Signed WebRTC
    signaling then exchanges automatically, and both sides report authenticated only after mutual proof.
 3. **Legacy Bluetooth** → the native iPhone app pairs from the QR, then a sync brings contacts,
