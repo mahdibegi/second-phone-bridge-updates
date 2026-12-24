@@ -96,6 +96,7 @@
     return {
       language: language,
       theme: theme,
+      quiet: validQuietHours(saved.quietHours),
       sampleMode: saved.sampleMode === true,
       demo: validDemo(saved.demo) ? saved.demo : seedDemo(),
       recentSearches: Array.isArray(saved.recentSearches) ? saved.recentSearches.filter(function (value) { return typeof value === "string"; }).slice(0, 6) : [],
@@ -166,6 +167,19 @@
     restoreLiveQueue(live, readLiveQueue());
   }
 
+  function validQuietTime(value) {
+    return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(value || "")) ? String(value) : null;
+  }
+
+  function validQuietHours(value) {
+    if (!value || typeof value !== "object") return { enabled: false, start: "22:00", end: "07:00" };
+    return {
+      enabled: value.enabled === true,
+      start: validQuietTime(value.start) || "22:00",
+      end: validQuietTime(value.end) || "07:00"
+    };
+  }
+
   const state = readPreferences();
   const wifiTransport = wifiApi && wifiApi.WifiTransport ? new wifiApi.WifiTransport(function (snapshot) {
     const wasConnected = !!(state.wifi && state.wifi.connected);
@@ -216,6 +230,7 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         language: state.language,
         theme: state.theme,
+        quiet: state.quiet,
         sampleMode: state.sampleMode,
         demo: state.demo,
         recentSearches: state.recentSearches
@@ -611,7 +626,12 @@
     }
     if (message.type === "sms.received") {
       appendLiveIncoming(message, false);
-      showToast(t("newSmsToast"));
+      const digits = phoneDigits(message.phone);
+      const contact = state.live.contacts.find(function (item) {
+        const other = phoneDigits(item.phone);
+        return other && (other === digits || other.endsWith(digits) || digits.endsWith(other));
+      });
+      if (!quietSuppressed(contact)) showToast(t("newSmsToast"));
       return;
     }
     if (message.type === "call.started") {
@@ -923,6 +943,43 @@
     return t(rule === "silent" ? "silent" : rule === "muted" ? "muted" : "ring");
   }
 
+  function quietMinutes(value) {
+    const parts = String(value || "").split(":");
+    const hours = Number(parts[0]);
+    const minutes = Number(parts[1]);
+    if (!Number.isInteger(hours) || !Number.isInteger(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+    return hours * 60 + minutes;
+  }
+
+  // The daily window may wrap past midnight (22:00–07:00); equal start and end
+  // means the whole day is quiet.
+  function isQuietHoursActive(now) {
+    if (!state.quiet || !state.quiet.enabled) return false;
+    const start = quietMinutes(state.quiet.start);
+    const end = quietMinutes(state.quiet.end);
+    if (start == null || end == null) return false;
+    const moment = now || new Date();
+    const current = moment.getHours() * 60 + moment.getMinutes();
+    if (start === end) return true;
+    if (start < end) return current >= start && current < end;
+    return current >= start || current < end;
+  }
+
+  function quietSuppressed(contact) {
+    return isQuietHoursActive() && !((contact || {}).quietOverride === true);
+  }
+
+  function effectiveRule(rule, contact) {
+    return quietSuppressed(contact) ? "muted" : (rule || "ring");
+  }
+
+  function ruleChipHtml(contact) {
+    const base = contact.rule || "ring";
+    const effective = effectiveRule(base, contact);
+    if (effective !== base) return '<span class="rule-chip rule-muted">' + esc(t("quietNow")) + '</span>';
+    return '<span class="rule-chip rule-' + esc(effective) + '">' + esc(notificationLabel(effective)) + '</span>';
+  }
+
   function modeNotice() {
     if (!state.sampleMode) return "";
     return '<aside class="sample-banner"><span class="sample-banner-mark">' + icon("info", 18) + '</span><div><strong>' + esc(t("sampleOnly")) + '</strong><p>' + esc(t("sampleCopy")) + '</p></div></aside>';
@@ -1098,9 +1155,8 @@
     if (conversations.length) body = '<div class="record-list">' + conversations.map(function (conversation) {
       const contact = displayContactForConversation(conversation);
       const last = latestMessage(conversation) || {};
-      const rule = state.sampleMode ? (contact.rule || "ring") : "";
       const simLabel = conversationSimLabel(conversation);
-      const meta = '<span>' + esc(simLabel) + '</span>' + (state.sampleMode ? '<span class="rule-chip rule-' + esc(rule) + '">' + esc(notificationLabel(rule)) + '</span>' : '');
+      const meta = '<span>' + esc(simLabel) + '</span>' + (state.sampleMode ? ruleChipHtml(contact) : '');
       return '<button type="button" class="record-row" data-action="open-thread" data-id="' + esc(conversation.id) + '">' + avatar(contact, 46) +
         '<span class="record-copy"><span class="record-top"><strong>' + esc(contact.name) + '</strong><time>' + esc(timeText(last.date)) + '</time></span><small class="ellipsis">' + esc(last.text || "") + '</small><span class="record-meta">' + meta + '</span></span>' + icon("chevron", 16) + '</button>';
     }).join("") + '</div>';
@@ -1115,7 +1171,7 @@
     });
     const body = contacts.length
       ? '<div class="record-list">' + contacts.map(function (contact) {
-        return recordRowButton(contact, "open-contact", contact.name, contact.phone, '<span class="record-trailing">' + (state.sampleMode ? '<span class="rule-chip rule-' + esc(contact.rule || "ring") + '">' + esc(notificationLabel(contact.rule || "ring")) + '</span>' : '') + icon("chevron", 16) + '</span>');
+        return recordRowButton(contact, "open-contact", contact.name, contact.phone, '<span class="record-trailing">' + (state.sampleMode ? ruleChipHtml(contact) : '') + icon("chevron", 16) + '</span>');
       }).join("") + '</div>'
       : emptyListState(query, "emptyContacts");
     return pageHeading(t("contacts"), listSubtitle()) + modeNotice() + listSearch(query, "contacts-search", t("searchPlaceholder"), true) + body;
@@ -1128,14 +1184,14 @@
     const messages = conversation.messages.slice().sort(function (a, b) { return a.date - b.date; });
     let simControl = "";
     if (state.sampleMode) {
-      simControl = '<div class="thread-sim"><label for="thread-sim">' + esc(t("sim")) + '</label><select id="thread-sim" data-change="sim" data-id="' + esc(conversation.id) + '"><option' + (conversation.sim === "Personal" ? ' selected' : '') + '>Personal</option><option' + (conversation.sim === "Travel" ? ' selected' : '') + '>Travel</option></select><label for="thread-rule">' + esc(t("notificationRules")) + '</label><select id="thread-rule" data-change="rule" data-id="' + esc(contact.id) + '"><option value="ring"' + (contact.rule === "ring" ? ' selected' : '') + '>' + esc(t("ring")) + '</option><option value="silent"' + (contact.rule === "silent" ? ' selected' : '') + '>' + esc(t("silent")) + '</option><option value="muted"' + (contact.rule === "muted" ? ' selected' : '') + '>' + esc(t("muted")) + '</option></select><span>' + esc(t("sampleOnly")) + '</span></div>';
+      simControl = '<div class="thread-sim"><label for="thread-sim">' + esc(t("sim")) + '</label><select id="thread-sim" data-change="sim" data-id="' + esc(conversation.id) + '"><option' + (conversation.sim === "Personal" ? ' selected' : '') + '>Personal</option><option' + (conversation.sim === "Travel" ? ' selected' : '') + '>Travel</option></select><label for="thread-rule">' + esc(t("notificationRules")) + '</label><select id="thread-rule" data-change="rule" data-id="' + esc(contact.id) + '"><option value="ring"' + (contact.rule === "ring" ? ' selected' : '') + '>' + esc(t("ring")) + '</option><option value="silent"' + (contact.rule === "silent" ? ' selected' : '') + '>' + esc(t("silent")) + '</option><option value="muted"' + (contact.rule === "muted" ? ' selected' : '') + '>' + esc(t("muted")) + '</option></select><label for="thread-quiet-override">' + esc(t("quietOverride")) + '</label><input id="thread-quiet-override" type="checkbox" data-change="quiet-override" data-id="' + esc(contact.id) + '"' + (contact.quietOverride ? ' checked' : '') + '><span>' + esc(t("sampleOnly")) + '</span></div>';
     } else if ((state.live.sims || []).length) {
       simControl = '<div class="thread-sim"><label for="thread-sim">' + esc(t("sim")) + '</label><select id="thread-sim" data-change="sim" data-id="' + esc(conversation.id) + '">' + state.live.sims.map(function (sim) {
         return '<option value="' + esc(sim.id) + '"' + (String(conversation.simID || "") === String(sim.id) ? ' selected' : '') + '>' + esc(sim.name) + '</option>';
       }).join("") + '</select></div>';
     }
     return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' +
-      '<section class="thread-heading">' + avatar(contact, 48) + '<div class="record-copy"><h1>' + esc(contact.name) + '</h1><small>' + esc(contact.phone) + '</small></div>' + (state.sampleMode ? '<span class="rule-chip rule-' + esc(contact.rule || "ring") + '">' + esc(notificationLabel(contact.rule || "ring")) + '</span>' : '') + '</section>' +
+      '<section class="thread-heading">' + avatar(contact, 48) + '<div class="record-copy"><h1>' + esc(contact.name) + '</h1><small>' + esc(contact.phone) + '</small></div>' + (state.sampleMode ? ruleChipHtml(contact) : '') + '</section>' +
       modeNotice() + simControl +
       '<section class="thread-messages" aria-label="' + esc(t("messages")) + '">' + messages.map(function (message) {
         let status = "";
@@ -1154,7 +1210,7 @@
     const contact = contactFor(route.data.id);
     if (!contact) return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("contacts"), listSubtitle()) + emptyListState("", "emptyContacts");
     const ruleCard = state.sampleMode
-      ? '<section class="settings-card"><div class="setting-line"><div><strong>' + esc(t("notificationRules")) + '</strong><small>' + esc(t("sampleOnly")) + '</small></div><select aria-label="' + esc(t("notificationRules")) + '" data-change="rule" data-id="' + esc(contact.id) + '"><option value="ring"' + (contact.rule === "ring" ? ' selected' : '') + '>' + esc(t("ring")) + '</option><option value="silent"' + (contact.rule === "silent" ? ' selected' : '') + '>' + esc(t("silent")) + '</option><option value="muted"' + (contact.rule === "muted" ? ' selected' : '') + '>' + esc(t("muted")) + '</option></select></div></section>'
+      ? '<section class="settings-card"><div class="setting-line"><div><strong>' + esc(t("notificationRules")) + '</strong><small>' + esc(t("sampleOnly")) + '</small></div><select aria-label="' + esc(t("notificationRules")) + '" data-change="rule" data-id="' + esc(contact.id) + '"><option value="ring"' + (contact.rule === "ring" ? ' selected' : '') + '>' + esc(t("ring")) + '</option><option value="silent"' + (contact.rule === "silent" ? ' selected' : '') + '>' + esc(t("silent")) + '</option><option value="muted"' + (contact.rule === "muted" ? ' selected' : '') + '>' + esc(t("muted")) + '</option></select></div><label class="setting-line" for="contact-quiet-override"><span><strong>' + esc(t("quietOverride")) + '</strong><small>' + esc(t("quietOverrideHint")) + '</small></span><input id="contact-quiet-override" type="checkbox" data-change="quiet-override" data-id="' + esc(contact.id) + '"' + (contact.quietOverride ? ' checked' : '') + '></label></section>'
       : '';
     return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + modeNotice() +
       '<section class="contact-profile"><div class="profile-avatar">' + avatar(contact, 82) + '</div><h1>' + esc(contact.name) + '</h1><p class="phone-number">' + esc(contact.phone) + '</p><div class="profile-actions"><button class="button button-secondary" type="button" data-action="demo-call" data-phone="' + esc(contact.phone) + '" data-name="' + esc(contact.name) + '">' + icon("call", 17) + '<span>' + esc(t("call")) + '</span></button><button class="button button-primary" type="button" data-action="message-contact" data-id="' + esc(contact.id) + '">' + icon("message", 17) + '<span>' + esc(t("message")) + '</span></button></div></section>' +
@@ -1282,6 +1338,7 @@
       '<section class="settings-section"><h2>' + esc(t("shellStatus")) + '</h2>' + shellCard() + '</section>' +
       '<section class="settings-section"><h2>' + esc(t("language")) + '</h2><div class="settings-card"><label class="setting-line" for="language-select"><span>' + icon("info", 18) + '<strong>' + esc(t("language")) + '</strong></span><select id="language-select" data-change="language">' + languageOptions + '</select></label></div></section>' +
       '<section class="settings-section"><h2>' + esc(t("appearance")) + '</h2><div class="settings-card"><label class="setting-line" for="theme-select"><span>' + icon(state.theme === "dark" ? "moon" : "sun", 18) + '<strong>' + esc(t("appearance")) + '</strong></span><select id="theme-select" data-change="theme">' + themes + '</select></label></div></section>' +
+      '<section class="settings-section"><h2>' + esc(t("quietHours")) + '</h2><div class="settings-card"><p>' + esc(t("quietHoursCopy")) + '</p><label class="setting-line" for="quiet-enable"><span>' + icon("moon", 18) + '<strong>' + esc(t("quietEnable")) + '</strong></span><input id="quiet-enable" type="checkbox" data-change="quiet-enabled"' + (state.quiet.enabled ? ' checked' : '') + '></label><div class="setting-line"><label for="quiet-start"><strong>' + esc(t("quietStart")) + '</strong></label><input id="quiet-start" type="time" data-change="quiet-start" value="' + esc(state.quiet.start) + '"></div><div class="setting-line"><label for="quiet-end"><strong>' + esc(t("quietEnd")) + '</strong></label><input id="quiet-end" type="time" data-change="quiet-end" value="' + esc(state.quiet.end) + '"></div>' + (isQuietHoursActive() ? '<p class="quiet-active">' + esc(t("quietActiveNow")) + '</p>' : '') + '</div></section>' +
       '<section class="settings-section"><h2>' + esc(t("localData")) + '</h2><div class="settings-card"><p>' + esc(t("localDataCopy")) + '</p>' + dataControl + modeButton + '</div></section>' +
       '<section class="settings-section"><h2>' + esc(t("privacy")) + '</h2><div class="settings-card"><p>' + esc(t("privacyCopy")) + '</p></div></section>' +
       '<section class="settings-section"><h2>' + esc(t("platformLimits")) + '</h2><div class="settings-card limit-list"><p>' + esc(t("pairingLimit")) + '</p><p>' + esc(t("smsLimit")) + '</p><p>' + esc(t("callLimit")) + '</p><p>' + esc(t("notifyLimit")) + '</p><p>' + esc(t("filesLimit")) + '</p><p>' + esc(t("audioLimit")) + '</p><p>' + esc(t("storageLimit")) + '</p></div></section>' +
@@ -1560,6 +1617,17 @@
     }
   });
 
+  // Quiet hours cross their boundary while the page is open: refresh the Settings
+  // status and the rule chips when the active state changes.
+  let quietWasActive = isQuietHoursActive();
+  window.setInterval(function () {
+    const active = isQuietHoursActive();
+    if (active !== quietWasActive) {
+      quietWasActive = active;
+      render();
+    }
+  }, 30_000);
+
   document.addEventListener("click", function (event) {
     const button = event.target.closest("[data-action]");
     if (!button || button.disabled) return;
@@ -1672,7 +1740,13 @@
     const route = currentRoute();
     if (change === "language") state.language = control.value;
     else if (change === "theme") state.theme = control.value;
-    else if (change === "rule" && state.sampleMode) {
+    else if (change === "quiet-enabled") state.quiet.enabled = control.checked;
+    else if (change === "quiet-start") state.quiet.start = validQuietTime(control.value) || state.quiet.start;
+    else if (change === "quiet-end") state.quiet.end = validQuietTime(control.value) || state.quiet.end;
+    else if (change === "quiet-override" && state.sampleMode) {
+      const contact = state.demo.contacts.find(function (item) { return item.id === control.dataset.id; });
+      if (contact) contact.quietOverride = control.checked;
+    } else if (change === "rule" && state.sampleMode) {
       const contact = state.demo.contacts.find(function (item) { return item.id === control.dataset.id; });
       if (contact) contact.rule = control.value;
     } else if (change === "sim") {

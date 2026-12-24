@@ -230,6 +230,7 @@ p { overflow-wrap: anywhere; }
 .thread-sim { display: grid; grid-template-columns: auto minmax(80px, 1fr) auto minmax(100px, 1fr); align-items: center; gap: 8px; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
 .thread-sim label { color: var(--secondary); font-size: 10px; }
 .thread-sim select { min-width: 0; padding: 7px 8px; }
+.thread-sim input[type="checkbox"] { justify-self: start; width: 21px; height: 21px; accent-color: var(--accent); }
 .thread-sim > span { grid-column: 1 / -1; color: var(--orange); font-size: 9px; font-weight: 720; text-align: end; }
 .thread-messages { display: flex; min-height: 150px; flex-direction: column; gap: 9px; padding: 8px 1px 14px; }
 .message-bubble { width: fit-content; max-width: min(84%, 440px); padding: 10px 12px 8px; border: 1px solid var(--border); border-radius: 17px; background: var(--surface); }
@@ -254,6 +255,9 @@ p { overflow-wrap: anywhere; }
 .setting-line strong { color: var(--text); font-size: 13px; }
 .setting-line small { display: block; margin-top: 3px; color: var(--tertiary); font-size: 9px; }
 .setting-line select { max-width: 55%; }
+.setting-line input[type="time"] { min-width: 0; max-width: 55%; }
+.setting-line input[type="checkbox"] { width: 21px; height: 21px; accent-color: var(--accent); }
+.quiet-active { margin: 2px 0 0; color: var(--orange); font-size: 11px; font-weight: 700; }
 .settings-section { margin: 18px 0; }
 .settings-section > h2 { margin: 0 2px 9px; font-size: 14px; }
 .settings-card > p { margin: 0 0 12px; color: var(--secondary); font-size: 12px; line-height: 1.55; }
