@@ -83,10 +83,10 @@ jobs:
           name: second-phone-bridge-android
           path: artifact
 
-      - name: Select the installable APK and compute its checksum
+      - name: Select the signed debug APK and compute its checksum
         run: |
-          apk_path="$(find artifact -type f \( -name 'app-debug.apk' -o -name 'app-release.apk' \) | head -n 1)"
-          [ -n "$apk_path" ] || { echo "No installable APK was produced"; exit 1; }
+          apk_path="$(find artifact -type f -name 'app-debug.apk' | head -n 1)"
+          [ -n "$apk_path" ] || { echo "No signed debug APK was produced"; exit 1; }
           cp "$apk_path" second-phone-bridge-android.apk
           sha256sum second-phone-bridge-android.apk | awk '{print $1}' > second-phone-bridge-android.apk.sha256
           version="$(grep -o 'versionName = "[^"]*"' android-companion/app/build.gradle.kts | sed 's/.*"\(.*\)"/\1/')"
