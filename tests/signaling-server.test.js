@@ -29,7 +29,7 @@ function makePairing(android, signalUrl = "https://bridge.example/api/v1") {
     androidKey: android.raw,
     token: base64url(crypto.randomBytes(32)),
     expiresAt: Date.now() + 120000,
-    signalUrl: "https://bridge.example/api/v1"
+    signalUrl: signalUrl
   };
   pairing.signature = signature(android.pair, signaling.pairingSignatureInput(pairing));
   return pairing;
