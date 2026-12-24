@@ -1089,7 +1089,10 @@ internal class WifiPeerEndpoint(
     }
 
     private fun aad(pairingId: String, direction: String, sequence: Long): ByteArray =
-        "SecondPhoneBridge.WebRTC.v1|$pairingId|$direction|$sequence".toByteArray(Charsets.UTF_8)
+        // Must byte-for-byte match the iPhone PWA's AAD ("PhoneBridge.WebRTC.v1|…"), which also
+        // matches the signed-signaling protocol string. A mismatch makes the first sealed packet
+        // fail AES-GCM right after authentication and drops the fresh link.
+        "PhoneBridge.WebRTC.v1|$pairingId|$direction|$sequence".toByteArray(Charsets.UTF_8)
 
     private fun sendJson(packet: JSONObject) {
         val channel = dataChannel ?: return
