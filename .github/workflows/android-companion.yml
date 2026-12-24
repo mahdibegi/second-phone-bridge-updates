@@ -85,7 +85,9 @@ jobs:
 
       - name: Select the release APK and compute its checksum
         run: |
-          cp artifact/app-release*.apk second-phone-bridge-android.apk
+          apk_path="$(find artifact -type f -name 'app-release*.apk' | head -n 1)"
+          [ -n "$apk_path" ] || { echo "No release APK was produced"; exit 1; }
+          cp "$apk_path" second-phone-bridge-android.apk
           sha256sum second-phone-bridge-android.apk | awk '{print $1}' > second-phone-bridge-android.apk.sha256
           version="$(grep -o 'versionName = "[^"]*"' android-companion/app/build.gradle.kts | sed 's/.*"\(.*\)"/\1/')"
           echo "version=$version" >> "$GITHUB_ENV"
