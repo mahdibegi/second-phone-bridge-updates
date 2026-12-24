@@ -6,6 +6,9 @@ plugins {
 val signalingBaseUrl = (findProperty("spbSignalingBaseUrl") as? String ?: System.getenv("SPB_SIGNALING_BASE_URL") ?: "https://second-phone-bridge-oanz--preview.freemilk.app/api/v1")
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
+val updateReleaseUrl = (findProperty("spbUpdateReleaseUrl") as? String ?: System.getenv("SPB_UPDATE_RELEASE_URL") ?: "https://api.github.com/repos/mahdibegi/second-phone-bridge-updates/releases/latest")
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 val releaseKeystore = rootProject.file("keystore/second-phone-bridge.jks")
 val releaseStorePassword = System.getenv("SPB_KEYSTORE_PASSWORD")
 val releaseKeyAlias = System.getenv("SPB_KEY_ALIAS") ?: "secondphonebridge"
@@ -32,8 +35,9 @@ android {
         minSdk = 29
         targetSdk = 35
         buildConfigField("String", "SIGNALING_BASE_URL", "\"$signalingBaseUrl\"")
-        versionCode = 4
-        versionName = "1.3"
+        buildConfigField("String", "UPDATE_RELEASE_URL", "\"$updateReleaseUrl\"")
+        versionCode = 5
+        versionName = "1.4"
     }
 
     signingConfigs {

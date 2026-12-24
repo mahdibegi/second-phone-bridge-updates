@@ -47,6 +47,9 @@ class MainActivity : Activity() {
     private var wifiFlowActive = false
     private var lastWifiQr: String? = null
     private var wifiQrDialog: AlertDialog? = null
+    private var updateState = "idle"
+    private var updateMessage = getString(R.string.update_idle)
+    private var pendingUpdate: UpdateChecker.Candidate? = null
 
     private val uiPreferences by lazy { getSharedPreferences("bridge.ui", Context.MODE_PRIVATE) }
     private val wifiPreferences by lazy { getSharedPreferences("bridge.wifi.ui", Context.MODE_PRIVATE) }
@@ -108,6 +111,7 @@ class MainActivity : Activity() {
         buildScreen()
         refreshRoleButton()
         startBridgeService()
+        checkForUpdate()
     }
 
     override fun onStart() {
@@ -587,6 +591,76 @@ class MainActivity : Activity() {
         return card
     }
 
+    private fun checkForUpdate() {
+        updateState = "checking"
+        updateMessage = getString(R.string.update_checking)
+        renderContent()
+        UpdateChecker.check(this) { result ->
+            runOnUiThread {
+                when (result) {
+                    is UpdateChecker.Result.UpToDate -> {
+                        updateState = "idle"
+                        updateMessage = getString(R.string.update_up_to_date)
+                        pendingUpdate = null
+                    }
+                    is UpdateChecker.Result.UpdateAvailable -> {
+                        updateState = "available"
+                        updateMessage = getString(R.string.update_available)
+                        pendingUpdate = result.candidate
+                    }
+                    is UpdateChecker.Result.Failed -> {
+                        updateState = "error"
+                        updateMessage = "${getString(R.string.update_failed)}: ${result.detail}"
+                        pendingUpdate = null
+                    }
+                    else -> Unit
+                }
+                renderContent()
+            }
+        }
+    }
+
+    private fun installPendingUpdate() {
+        val candidate = pendingUpdate ?: run {
+            checkForUpdate()
+            return
+        }
+        if (!UpdateChecker.requestInstallPermission(this)) {
+            UpdateChecker.openInstallPermissionSettings(this)
+            return
+        }
+        updateState = "downloading"
+        updateMessage = getString(R.string.update_downloading)
+        renderContent()
+        UpdateChecker.downloadAndInstall(this, candidate, onProgress = { progress ->
+            runOnUiThread {
+                updateMessage = getString(R.string.update_downloading_percent, progress)
+                renderContent()
+            }
+        }, onResult = { result ->
+            runOnUiThread {
+                when (result) {
+                    is UpdateChecker.Result.Downloaded -> {
+                        updateState = "ready"
+                        updateMessage = getString(R.string.update_downloaded)
+                        UpdateChecker.rememberSeen(this@MainActivity, candidate)
+                    }
+                    is UpdateChecker.Result.Failed -> {
+                        updateState = "error"
+                        updateMessage = "${getString(R.string.update_failed)}: ${result.detail}"
+                    }
+                    else -> {
+                        updateState = "idle"
+                        updateMessage = getString(R.string.update_up_to_date)
+                        UpdateChecker.rememberSeen(this@MainActivity, candidate)
+                    }
+                }
+                pendingUpdate = null
+                renderContent()
+            }
+        })
+    }
+
     private fun renderSettings() {
         content.addView(label(getString(R.string.settings), 24f, textColor, true))
         addGap(content, 14)
@@ -654,9 +728,47 @@ class MainActivity : Activity() {
         content.addView(filesCard)
         addGap(content, 12)
 
+        content.addView(updateCard())
+        addGap(content, 12)
+
         val about = sectionCard(getString(R.string.about_bridge), getString(R.string.about_bridge_body))
         about.addView(actionButton(getString(R.string.help)) { showHelp() })
         content.addView(about)
+    }
+
+    private fun updateCard(): LinearLayout {
+        val card = sectionCard(
+            getString(R.string.update_title),
+            getString(R.string.update_summary)
+        )
+        card.addView(label(updateMessage, 13f, when {
+            updateState == "available" || updateState == "ready" -> successColor
+            updateState == "error" -> accentColor
+            else -> mutedColor
+        }, true))
+        addGap(card, 10)
+        val button = actionButton(
+            when {
+                updateState == "available" -> getString(R.string.update_download)
+                updateState == "downloading" || updateState == "checking" -> getString(R.string.update_checking)
+                else -> getString(R.string.update_check)
+            },
+            primary = updateState == "available"
+        ) {
+            when (updateState) {
+                "available" -> installPendingUpdate()
+                else -> checkForUpdate()
+            }
+        }
+        button.isEnabled = updateState != "downloading" && updateState != "checking"
+        card.addView(button)
+        if (updateState == "available" && !UpdateChecker.requestInstallPermission(this)) {
+            addGap(card, 8)
+            card.addView(actionButton(getString(R.string.update_permission), primary = false) {
+                UpdateChecker.openInstallPermissionSettings(this)
+            })
+        }
+        return card
     }
 
     private fun sectionCard(title: String, body: String): LinearLayout {

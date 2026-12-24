@@ -81,6 +81,7 @@ account or Play-specific backend.
 **App behaviour**
 
 - English and Persian UI, full RTL mirroring, light and dark themes following the system setting.
+- In-app updates: check the public release channel, download a newer build, and hand it to Android's package installer. The system installer still asks the user to confirm.
 - Foreground service with an ongoing notification, `START_STICKY`, and a connected-device service
   type so the link survives the app being backgrounded.
 - Permission handling with an explanation dialog before each request, a denied state that says what

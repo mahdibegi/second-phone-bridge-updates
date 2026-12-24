@@ -10,7 +10,8 @@ available for supported native-app features.
 ## What it needs
 
 - Android 10 (API 29) or newer. Wi-Fi pairing needs both phones on the same reachable Wi-Fi network and Android internet access for HTTPS signaling. The iPhone scans the Android QR once; Android does not need camera permission. Bluetooth LE is optional and used only for the legacy native-iPhone workflow.
-- The Android home screen puts secure Wi-Fi pairing first and keeps the legacy Bluetooth connection controls available below it. Settings explains permissions, direct SMS grants, Bluetooth identity reset, and locally received files.
+- The Android home screen puts secure Wi-Fi pairing first and keeps the legacy Bluetooth connection controls available below it. Settings explains permissions, direct SMS grants, Bluetooth identity reset, locally received files, and in-app updates.
+- In-app updates check the public GitHub release channel and, when a newer build is available, download it and hand it to Android's installer. The system installer still asks the user to confirm the install.
 - Wi-Fi pairing uses the iPhone camera for one signed Android QR scan, then exchanges signed WebRTC offer/answer data automatically through a same-origin HTTPS signaling service. A short-lived Redis room holds signaling when configured; the WebRTC data channel is direct and end-to-end encrypted, with no STUN, TURN or payload relay. Bluetooth, contacts, call log, and phone-state permissions remain for their existing companion features. SMS read/receive/send permissions are requested for SMS sync and replies; phone-call control and microphone access are separate optional grants; notification permission is optional.
 - The app supports English and Persian, follows the system light/dark setting, and mirrors its layout for Persian RTL.
 - SMS sync and sending use Android's read, receive and send SMS permissions. The companion does not need to be your default SMS app.
