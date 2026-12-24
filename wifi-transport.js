@@ -444,7 +444,7 @@
       this.channel = channel;
       channel.onopen = () => this.beginAuthentication();
       channel.onmessage = (event) => this.handleMessage(event.data);
-      channel.onerror = () => this.fail("The direct Wi-Fi data channel failed");
+      channel.onerror = () => this.fail("The direct Wi-Fi data channel failed" + (this.peer ? " (connection " + this.peer.connectionState + ", ICE " + this.peer.iceConnectionState + ")" : ""));
       channel.onclose = () => {
         if (this.phase === "connected" || this.phase === "authenticating") this.fail("The secure Wi-Fi data channel closed");
       };

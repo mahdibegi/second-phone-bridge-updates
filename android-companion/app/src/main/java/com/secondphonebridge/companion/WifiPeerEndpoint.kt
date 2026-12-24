@@ -142,7 +142,13 @@ internal object WifiPairingProtocol {
         agreement.init(identity.keyPair.private)
         agreement.doPhase(BridgeProtocol.publicKeyFromRaw(remoteRawPublic), true)
         val sharedSecret = agreement.generateSecret()
-        val prk = hmac(token, sharedSecret)
+        // Java's ECDH may strip the leading zero byte of the shared X coordinate, but the
+        // iPhone's WebCrypto deriveBits always returns the fixed 32-byte value. Left-pad so
+        // both sides derive the same root key even when the coordinate starts with zero.
+        require(sharedSecret.size <= 32) { "The ECDH shared secret has an unexpected length" }
+        val fixedSecret = ByteArray(32)
+        System.arraycopy(sharedSecret, 0, fixedSecret, fixedSecret.size - sharedSecret.size, sharedSecret.size)
+        val prk = hmac(token, fixedSecret)
         return hmac(prk, "SecondPhoneBridge.WebRTC.v1|$pairingId".toByteArray(Charsets.UTF_8) + byteArrayOf(1)).copyOf(32)
     }
 
@@ -608,8 +614,8 @@ internal class WifiPeerEndpoint(
                 buffer.data.get(bytes)
                 try {
                     handleIncoming(JSONObject(String(bytes, Charsets.UTF_8)))
-                } catch (_: Exception) {
-                    handler.post { fail("Could not authenticate the Wi-Fi peer") }
+                } catch (error: Exception) {
+                    handler.post { fail("Could not authenticate the Wi-Fi peer: " + (error.message ?: error.toString())) }
                 }
             }
         })
