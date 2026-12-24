@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val signalingBaseUrl = (findProperty("spbSignalingBaseUrl") as? String ?: System.getenv("SPB_SIGNALING_BASE_URL") ?: "https://second-phone-bridge-oanz--preview.freemilk.app/api/v1")
+val signalingBaseUrl = (findProperty("spbSignalingBaseUrl") as? String ?: System.getenv("SPB_SIGNALING_BASE_URL") ?: "https://second-phone-bridge-oanz.freemilk.app/api/v1")
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 val updateReleaseUrl = (findProperty("spbUpdateReleaseUrl") as? String ?: System.getenv("SPB_UPDATE_RELEASE_URL") ?: "https://api.github.com/repos/mahdibegi/second-phone-bridge-updates/releases/latest")
@@ -36,8 +36,8 @@ android {
         targetSdk = 35
         buildConfigField("String", "SIGNALING_BASE_URL", "\"$signalingBaseUrl\"")
         buildConfigField("String", "UPDATE_RELEASE_URL", "\"$updateReleaseUrl\"")
-        versionCode = 6
-        versionName = "1.4.1"
+        versionCode = 7
+        versionName = "1.4.2"
     }
 
     signingConfigs {

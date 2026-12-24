@@ -27,7 +27,7 @@ The HTTPS service carries only signed WebRTC signaling; its room expires and is 
 
 ### Signaling service setup
 
-For multi-instance deployments, configure Upstash Redis. Create one at <https://console.upstash.com/redis>, then enter its HTTPS REST URL and Standard REST token as `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in FreeMilk Project Details, and publish again. When both variables are absent, the server uses private in-memory rooms with the same short TTL, which is adequate for a small single-instance preview but not shared across server instances. The Android release currently defaults to the PhoneBridge preview URL; for another PWA deployment, build with `-PspbSignalingBaseUrl=https://your-host.example/api/v1` or set `SPB_SIGNALING_BASE_URL`.
+For multi-instance deployments, configure Upstash Redis. Create one at <https://console.upstash.com/redis>, then enter its HTTPS REST URL and Standard REST token as `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in FreeMilk Project Details, and publish again. When both variables are absent, the server uses private in-memory rooms with the same short TTL, which is adequate for a small single-instance preview but not shared across server instances. The Android release currently defaults to the PhoneBridge published site (`https://second-phone-bridge-oanz.freemilk.app/api/v1`); the PWA only accepts a QR whose signaling address matches its own site, so if you pair on a different PWA deployment, build with `-PspbSignalingBaseUrl=https://your-host.example/api/v1` or set `SPB_SIGNALING_BASE_URL`.
 
 ## Build the APK
 
