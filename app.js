@@ -1534,6 +1534,10 @@
       }
       wifiTransport.fail(error && error.message ? error.message : t("wifiError"));
       showToast(t("wifiError") + (error && error.message ? ": " + error.message : ""));
+      if (error && error.recoverUrl) {
+        const mismatch = t("wifiSiteMismatch").replace("{qr}", error.qrOrigin).replace("{page}", error.pageOrigin);
+        if (window.confirm(mismatch)) window.location.assign(error.recoverUrl);
+      }
     }
   }
 

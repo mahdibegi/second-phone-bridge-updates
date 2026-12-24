@@ -270,15 +270,24 @@
       if (tokenBytes.length !== 32 || androidKeyBytes.length !== 65 || androidKeyBytes[0] !== 4) throw new Error("The pairing QR contains invalid key material");
       let signalUrl;
       try { signalUrl = new URL(android.signalUrl); } catch (_) { throw new Error("The pairing QR has an invalid signaling address"); }
-      const expectedSignalUrl = new URL("/api/v1", root.location.origin).href;
-      if (signalUrl.protocol !== "https:" || signalUrl.origin !== root.location.origin || signalUrl.href.replace(/\/$/, "") !== expectedSignalUrl.replace(/\/$/, "") || signalUrl.username || signalUrl.password || signalUrl.search || signalUrl.hash) {
-        throw new Error("This QR does not use the signaling service for this PhoneBridge site");
-      }
+      // Verify the signature before judging the signaling address: a mismatched origin then
+      // becomes a recoverable "open the pairing on that site" error instead of a dead end.
       const androidSigningKey = await root.crypto.subtle.importKey("raw", androidKeyBytes, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
       const pairingBytes = makePairingSignatureBytes(android);
       const verified = await root.crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, androidSigningKey, fromBase64url(android.signature), pairingBytes);
       if (!verified) throw new Error("The Android pairing QR signature is invalid");
       const fingerprint = base64url(new Uint8Array(await root.crypto.subtle.digest("SHA-256", androidKeyBytes)).slice(0, 6)).toUpperCase();
+      const signalBase = signalUrl.origin + "/api/v1";
+      const signalShapeOk = signalUrl.protocol === "https:" && !signalUrl.username && !signalUrl.password && !signalUrl.search && !signalUrl.hash &&
+        signalUrl.href.replace(/\/$/, "") === signalBase;
+      if (!signalShapeOk) throw new Error("This QR does not use the signaling service for this PhoneBridge site");
+      if (signalUrl.origin !== root.location.origin) {
+        const error = new Error("This QR expects the PhoneBridge signaling service at " + signalUrl.origin + ", but this page is " + root.location.origin);
+        error.qrOrigin = signalUrl.origin;
+        error.pageOrigin = root.location.origin;
+        error.recoverUrl = signalUrl.origin + "/";
+        throw error;
+      }
       android.fingerprint = fingerprint;
       return android;
     }

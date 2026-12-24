@@ -183,8 +183,22 @@
     Object.assign(copy[language], liveWorkflowCopy[language]);
   });
 
+  const siteMismatchGuidance = {
+    en: "This QR was created for the PhoneBridge site {qr}, but this page is {page}. Open the pairing on {qr} and scan the QR there.",
+    fa: "این QR برای سایت PhoneBridge روی {qr} ساخته شده، اما این صفحه {page} است. جفت‌سازی را روی {qr} باز کنید و QR را همان‌جا اسکن کنید.",
+    ar: "أُنشئ رمز QR هذا لموقع PhoneBridge على {qr}، لكن هذه الصفحة هي {page}. افتح الإقران على {qr} وامسح الرمز هناك.",
+    id: "QR ini dibuat untuk situs PhoneBridge {qr}, tetapi halaman ini {page}. Buka penyandingan di {qr} dan pindai QR di sana.",
+    "zh-Hans": "此 QR 是为 {qr} 上的 PhoneBridge 网站生成的，但当前页面是 {page}。请在 {qr} 上打开配对并在那里扫描 QR。",
+    tr: "Bu QR kod {qr} adresindeki PhoneBridge sitesi için oluşturuldu, ancak bu sayfa {page}. Eşleştirmeyi {qr} üzerinde açın ve QR kodu orada tarayın.",
+    ur: "یہ QR سائٹ {qr} کے لیے بنایا گیا تھا، لیکن یہ صفحہ {page} ہے۔ pairing وہاں کھولیں اور QR وہیں اسکین کریں۔"
+  };
+
   Object.keys(pairingQrGuidance).forEach(function (language) {
     copy[language].wifiWrongCode = pairingQrGuidance[language];
+  });
+
+  Object.keys(siteMismatchGuidance).forEach(function (language) {
+    copy[language].wifiSiteMismatch = siteMismatchGuidance[language];
   });
 
   Object.keys(signalingCopy).forEach(function (language) {
