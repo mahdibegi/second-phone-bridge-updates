@@ -306,7 +306,7 @@ test("Wi-Fi pairing scans one Android QR on iPhone and removes the Android scann
   assert.doesNotMatch(endpoint, /publishAnswerQr|IntentIntegrator|approvalForCurrentOffer/);
 
   const androidBuild = read(path.join("android-companion", "app", "build.gradle.kts"));
-  assert.match(androidBuild, /https:\/\/second-phone-bridge-oanz--preview\.freemilk\.app\/api\/v1/);
+  assert.match(androidBuild, /https:\/\/second-phone-bridge-oanz\.freemilk\.app\/api\/v1/);
   assert.match(androidBuild, /buildConfigField\("String", "SIGNALING_BASE_URL"/);
 
   const manifest = read(path.join("android-companion", "app", "src", "main", "AndroidManifest.xml"));
