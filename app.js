@@ -3,6 +3,7 @@
 (function () {
   const DATA = window.PhoneBridgeData;
   const STORAGE_KEY = "phonebridge.pwa.workflows.v1";
+  const LIVE_QUEUE_KEY = "phonebridge.pwa.live.queue.v1";
   const LANGUAGES = DATA.languages;
   const strings = DATA.strings;
   const wifiCopy = window.PhoneBridgeWifiCopy || {};
@@ -119,6 +120,52 @@
     };
   }
 
+  function readLiveQueue() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(LIVE_QUEUE_KEY) || "[]");
+      return Array.isArray(parsed) ? parsed.filter(function (entry) {
+        return entry && entry.message && entry.phone;
+      }) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveLiveQueue(queue) {
+    try { localStorage.setItem(LIVE_QUEUE_KEY, JSON.stringify(queue.slice(-100))); }
+    catch (_) { /* The live message stays in memory; the next sync can still rebuild it. */ }
+  }
+
+  function upsertLiveQueue(entry) {
+    const queue = readLiveQueue();
+    const index = queue.findIndex(function (item) { return item.message.id === entry.message.id; });
+    if (index >= 0) queue[index] = entry; else queue.push(entry);
+    saveLiveQueue(queue);
+  }
+
+  function removeLiveQueueEntry(id) {
+    saveLiveQueue(readLiveQueue().filter(function (entry) { return entry.message.id !== id; }));
+  }
+
+  function clearLiveQueue() {
+    saveLiveQueue([]);
+  }
+
+  function queueEntryFor(conversation, message) {
+    return {
+      phone: conversation.phone,
+      contactId: conversation.contactId,
+      contactName: conversation.contactName,
+      conversationId: conversation.id,
+      simID: conversation.simID,
+      message: message
+    };
+  }
+
+  function restoreLiveQueueFromStorage(live) {
+    restoreLiveQueue(live, readLiveQueue());
+  }
+
   const state = readPreferences();
   const wifiTransport = wifiApi && wifiApi.WifiTransport ? new wifiApi.WifiTransport(function (snapshot) {
     const wasConnected = !!(state.wifi && state.wifi.connected);
@@ -130,7 +177,10 @@
       }
       state.live.conversations.forEach(function (conversation) {
         conversation.messages.forEach(function (message) {
-          if (message.out && message.deliveryState === "waiting") message.deliveryState = "failed";
+          if (message.out && message.deliveryState === "waiting") {
+            message.deliveryState = "failed";
+            upsertLiveQueue(queueEntryFor(conversation, message));
+          }
         });
       });
     }
@@ -143,6 +193,7 @@
     handleLiveMessage(message);
   }) : null;
   const wifiRestore = wifiTransport ? wifiTransport.restore() : Promise.resolve(null);
+  restoreLiveQueueFromStorage(state.live);
   let toastTimer = 0;
   let installPrompt = null;
   // Truthful shell state. Every field here is read from the platform, never assumed.
@@ -534,6 +585,7 @@
       });
       const live = normalizeLiveSync(message);
       restoreLiveQueue(live, queued);
+      restoreLiveQueue(live, readLiveQueue());
       live.lastSync = Date.now();
       live.fileTransfer = state.live.fileTransfer;
       live.fileBuffer = state.live.fileBuffer;
@@ -547,6 +599,7 @@
       if (found) {
         found.message.deliveryState = null;
         found.message.date = androidDate(message.date);
+        removeLiveQueueEntry(found.message.id);
         state.live.lastSync = Date.now();
         render();
         showToast(t("smsSentToast"));
@@ -573,7 +626,10 @@
     if (message.type === "error") {
       if (message.messageID) {
         const found = findLiveMessage(String(message.messageID));
-        if (found) found.message.deliveryState = "failed";
+        if (found) {
+          found.message.deliveryState = "failed";
+          upsertLiveQueue(queueEntryFor(found.conversation, found.message));
+        }
       }
       showToast(message.detail || t("liveSendFailed"));
       render();
@@ -688,6 +744,7 @@
       simID: conversation.simID || ""
     }).catch(function () {
       message.deliveryState = "failed";
+      upsertLiveQueue(queueEntryFor(conversation, message));
       showToast(t("liveSendFailed"));
       render();
     });
@@ -701,6 +758,7 @@
     const messageID = "pwa-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
     const message = { id: messageID, text: text, out: true, date: Date.now(), deliveryState: "waiting" };
     conversation.messages.push(message);
+    upsertLiveQueue(queueEntryFor(conversation, message));
     render();
     sendLiveMessagePacket(conversation, message);
     return true;
@@ -715,6 +773,7 @@
     }
     found.message.deliveryState = "waiting";
     found.message.date = Date.now();
+    upsertLiveQueue(queueEntryFor(found.conversation, found.message));
     render();
     sendLiveMessagePacket(found.conversation, found.message);
   }
@@ -900,6 +959,10 @@
     const liveNote = state.live.syncing ? t("liveSyncing") :
       state.live.lastSync ? t("liveLastSync").replace("{time}", timeText(state.live.lastSync)) : t("wifiStatusConnected");
     const note = wifi.detail || (wifi.connected ? liveNote : t("wifiSameNetwork"));
+    const device = wifi.connected && state.live.device && Number.isFinite(state.live.device.batteryLevel) ? state.live.device : null;
+    const batteryNote = device
+      ? (device.charging ? t("charging") : t("notCharging")).replace("{level}", device.batteryLevel)
+      : "";
     const controls = wifi.connected
       ? '<button class="button button-secondary" type="button" data-action="wifi-disconnect">' + esc(t("wifiDisconnect")) + '</button>'
       : '<button class="button button-primary" type="button" data-action="wifi-pair"' + (busy ? ' disabled' : '') + '>' + esc(t("wifiPair")) + '</button>';
@@ -908,7 +971,9 @@
       '<div class="connection-copy"><p class="card-kicker">' + esc(t("connection")) + '</p><h2 id="connection-title">' + esc(statusText) + '</h2>' +
       '<p>' + esc(wifi.paired ? t("wifiPairedDevice").replace("{device}", wifi.deviceName || "Android") : t("wifiDescription")) + '</p></div>' +
       '<span class="status-pill ' + (wifi.connected ? 'connected' : 'disconnected') + '"><span class="status-dot" aria-hidden="true"></span>' + esc(wifi.connected ? t("wifiConnected") : t("wifiDisconnected")) + '</span>' +
-      '<p class="connection-note">' + esc(note) + '</p><div class="wifi-actions">' + controls +
+      '<p class="connection-note">' + esc(note) + '</p>' +
+      (batteryNote ? '<p class="connection-note">' + esc(batteryNote) + '</p>' : '') +
+      '<div class="wifi-actions">' + controls +
       (wifi.paired ? '<button class="button button-danger" type="button" data-action="wifi-forget">' + esc(t("wifiForget")) + '</button>' : '') +
       '</div></section>';
   }
@@ -1477,6 +1542,7 @@
     try {
       const result = await wifiTransport.forget();
       state.live = createLiveState();
+      clearLiveQueue();
       render();
       showToast(t(result.remoteRevoked ? "wifiRemoteRevoked" : "wifiLocalForgotten"));
     } catch (error) {

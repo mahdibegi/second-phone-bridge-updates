@@ -121,6 +121,14 @@ test("The authenticated Wi-Fi channel carries real phone data and files", () => 
   assert.match(endpoint, /APP_FRAGMENT_BYTES = 12_000/);
 });
 
+test("PWA keeps queued live messages across a page reload", () => {
+  const app = read("app.js");
+  assert.match(app, /LIVE_QUEUE_KEY = "phonebridge\.pwa\.live\.queue\.v1"/);
+  assert.match(app, /restoreLiveQueueFromStorage\(state\.live\)/);
+  assert.match(app, /upsertLiveQueue\(queueEntryFor\(conversation, message\)\)/);
+  assert.match(app, /removeLiveQueueEntry\(found\.message\.id\)/);
+});
+
 test("the shell reports connectivity, install mode and updates truthfully", () => {
   const app = read("app.js");
   // Online/offline comes from the platform events, never from the pairing state.
