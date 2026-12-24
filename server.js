@@ -216,13 +216,24 @@ class MemoryRedis {
 
 const memoryRedis = new MemoryRedis();
 
+// An invalid Redis configuration must not take pairing down: the server falls back to
+// single-instance in-memory signaling and logs the problem. Runtime Redis failures after a
+// successful configuration still fail loudly, because silently switching stores mid-pairing
+// would break the one-time room semantics.
 function makeRedis() {
   const url = (process.env.UPSTASH_REDIS_REST_URL || "").trim();
   const token = (process.env.UPSTASH_REDIS_REST_TOKEN || "").trim();
   if (!url && !token) return memoryRedis;
-  if (!url || !token) throw fail(503, "Set both UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN, or leave both empty for single-instance signaling.");
-  try { return new RedisRest(url, token); }
-  catch (_) { throw fail(503, "Secure Wi-Fi signaling storage is not configured with a valid HTTPS endpoint."); }
+  if (!url || !token) {
+    console.error("UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN must both be set; using single-instance in-memory signaling.");
+    return memoryRedis;
+  }
+  try {
+    return new RedisRest(url, token);
+  } catch (error) {
+    console.error("The Upstash Redis configuration is invalid; using single-instance in-memory signaling instead.");
+    return memoryRedis;
+  }
 }
 
 async function readJson(request) {

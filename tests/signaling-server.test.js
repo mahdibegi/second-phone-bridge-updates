@@ -250,6 +250,37 @@ test("one-time signaling works without Redis credentials", async (t) => {
   assert.equal(response.status, 200);
 });
 
+test("an invalid Redis configuration falls back to in-memory signaling instead of failing", async (t) => {
+  const previousUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const previousToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  process.env.UPSTASH_REDIS_REST_URL = "not a valid https url";
+  process.env.UPSTASH_REDIS_REST_TOKEN = "some-token";
+  const { requestBase, publicOrigin } = await startSignalingServer(t, new signaling.MemoryRedis());
+  t.after(() => {
+    if (previousUrl !== undefined) process.env.UPSTASH_REDIS_REST_URL = previousUrl;
+    else delete process.env.UPSTASH_REDIS_REST_URL;
+    if (previousToken !== undefined) process.env.UPSTASH_REDIS_REST_TOKEN = previousToken;
+    else delete process.env.UPSTASH_REDIS_REST_TOKEN;
+  });
+  const android = identity();
+  const pairing = makePairing(android, publicOrigin + "/api/v1");
+  const client = { signer: identity(), agreement: identity() };
+  const offer = makeSignal("offer", client.signer, pairing, client);
+  const headers = {
+    Origin: publicOrigin,
+    Authorization: "Bearer " + pairing.token,
+    "Content-Type": "application/json"
+  };
+  let response = await fetch(`${requestBase}/api/v1/rooms/${pairing.pairingId}/offer`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ pairing, offer })
+  });
+  assert.equal(response.status, 201);
+  response = await fetch(`${requestBase}/api/v1/rooms/${pairing.pairingId}/offer`, { headers });
+  assert.equal(response.status, 200);
+});
+
 test("signaling rejects cross-origin browser requests before touching storage", async (t) => {
   const redis = new MemoryRedis();
   const { requestBase } = await startSignalingServer(t, redis);
