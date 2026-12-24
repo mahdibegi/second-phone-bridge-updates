@@ -7,7 +7,7 @@
   const strings = DATA.strings;
   const wifiCopy = window.PhoneBridgeWifiCopy || {};
   const shellCopy = window.PhoneBridgeShellCopy || {};
-  const SHELL_VERSION = "1.5";
+  const SHELL_VERSION = "1.6.0";
   const wifiApi = window.PhoneBridgeWifi;
   const appView = document.getElementById("app-view");
   const tabbar = document.getElementById("tabbar");
@@ -99,15 +99,48 @@
       demo: validDemo(saved.demo) ? saved.demo : seedDemo(),
       recentSearches: Array.isArray(saved.recentSearches) ? saved.recentSearches.filter(function (value) { return typeof value === "string"; }).slice(0, 6) : [],
       routes: [{ name: "home", data: {} }],
-      wifi: { phase: "disconnected", connected: false, paired: false, deviceName: "", detail: "" }
+      wifi: { phase: "disconnected", connected: false, paired: false, deviceName: "", detail: "" },
+      live: createLiveState()
+    };
+  }
+
+  function createLiveState() {
+    return {
+      contacts: [],
+      conversations: [],
+      calls: [],
+      sims: [],
+      device: null,
+      lastSync: 0,
+      syncing: false,
+      fileTransfer: null,
+      fileBuffer: null,
+      callState: ""
     };
   }
 
   const state = readPreferences();
   const wifiTransport = wifiApi && wifiApi.WifiTransport ? new wifiApi.WifiTransport(function (snapshot) {
+    const wasConnected = !!(state.wifi && state.wifi.connected);
     state.wifi = snapshot;
+    if (!snapshot.connected && wasConnected) {
+      if (state.live.fileTransfer && ["sending", "saving"].includes(state.live.fileTransfer.state)) {
+        state.live.fileTransfer.state = "failed";
+        state.live.fileTransfer.detail = t("fileDisconnected");
+      }
+      state.live.conversations.forEach(function (conversation) {
+        conversation.messages.forEach(function (message) {
+          if (message.out && message.deliveryState === "waiting") message.deliveryState = "failed";
+        });
+      });
+    }
     render();
-    if (snapshot.connected) showToast(t("wifiConnected"));
+    if (snapshot.connected && !wasConnected) {
+      showToast(t("wifiConnected"));
+      requestLiveSync();
+    }
+  }, function (message) {
+    handleLiveMessage(message);
   }) : null;
   const wifiRestore = wifiTransport ? wifiTransport.restore() : Promise.resolve(null);
   let toastTimer = 0;
@@ -210,29 +243,79 @@
     toastTimer = window.setTimeout(function () { toast.hidden = true; }, 3600);
   }
 
+  const LIVE_TONES = ["blue", "violet", "orange", "teal"];
+
+  function phoneDigits(value) {
+    return String(value || "").replace(/[^0-9]/g, "");
+  }
+
+  function toneFor(value) {
+    const text = String(value || "PhoneBridge");
+    let total = 0;
+    for (let index = 0; index < text.length; index += 1) total = (total * 31 + text.charCodeAt(index)) >>> 0;
+    return LIVE_TONES[total % LIVE_TONES.length];
+  }
+
+  function initialsText(name) {
+    return String(name || "").trim().split(/\s+/).filter(Boolean).slice(0, 2)
+      .map(function (part) { return part[0]; }).join("").toUpperCase() || "?";
+  }
+
+  function androidDate(value) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value > 1e12 ? value : (value + 978307200) * 1000;
+    }
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  }
+
   function sampleData() {
-    return state.sampleMode ? state.demo : { contacts: [], conversations: [], calls: [] };
+    return state.sampleMode ? state.demo : state.live;
+  }
+
+  function dataSource() {
+    return sampleData();
   }
 
   function contactFor(id) {
-    return sampleData().contacts.find(function (contact) { return contact.id === id; }) || null;
+    return sampleData().contacts.find(function (contact) { return String(contact.id) === String(id); }) || null;
   }
 
   function conversationFor(id) {
-    return sampleData().conversations.find(function (conversation) { return conversation.id === id; }) || null;
+    return sampleData().conversations.find(function (conversation) { return String(conversation.id) === String(id); }) || null;
   }
 
   function callFor(id) {
-    return sampleData().calls.find(function (call) { return call.id === id; }) || null;
+    return sampleData().calls.find(function (call) { return String(call.id) === String(id); }) || null;
   }
 
   function contactForCall(call) {
     return call.contactId ? contactFor(call.contactId) : null;
   }
 
+  function displayContactForConversation(conversation) {
+    const contact = conversation.contactId ? contactFor(conversation.contactId) : null;
+    if (contact) return contact;
+    const name = conversation.contactName || conversation.phone || t("unknownCaller");
+    return {
+      id: conversation.contactId || conversation.id,
+      name: name,
+      phone: conversation.phone || "",
+      initials: initialsText(name),
+      color: toneFor(conversation.phone || name),
+      rule: "ring"
+    };
+  }
+
+  function conversationSimLabel(conversation) {
+    if (state.sampleMode) return conversation.sim || "";
+    const sim = (state.live.sims || []).find(function (item) { return String(item.id) === String(conversation.simID); });
+    return sim ? sim.name : "";
+  }
+
   function personName(item) {
     const contact = item.contactId ? contactFor(item.contactId) : null;
-    return contact ? contact.name : (item.name || t("unknownCaller"));
+    return contact ? contact.name : (item.contactName || item.name || t("unknownCaller"));
   }
 
   function personPhone(item) {
@@ -243,12 +326,12 @@
   function initialsFor(item) {
     const contact = item.contactId ? contactFor(item.contactId) : item;
     if (contact && contact.initials) return contact.initials;
-    return personName(item).split(/\s+/).filter(Boolean).slice(0, 2).map(function (part) { return part[0]; }).join("").toUpperCase();
+    return initialsText(personName(item));
   }
 
   function colorFor(item) {
     const contact = item.contactId ? contactFor(item.contactId) : item;
-    return (contact && contact.color) || "blue";
+    return (contact && contact.color) || toneFor(personPhone(item) || personName(item));
   }
 
   function avatar(item, size) {
@@ -279,6 +362,500 @@
     return minutes + ":" + remainder;
   }
 
+  const LIVE_FILE_CHUNK = 16 * 1024;
+  const LIVE_FILE_MAX = 12 * 1024 * 1024;
+
+  function bytesToBase64(bytes) {
+    let binary = "";
+    const step = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += step) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(offset, Math.min(bytes.length, offset + step)));
+    }
+    return btoa(binary);
+  }
+
+  function digestHex(bytes) {
+    return Array.from(new Uint8Array(bytes), function (value) { return value.toString(16).padStart(2, "0"); }).join("");
+  }
+
+  function transferPercent(transfer) {
+    if (!transfer || !transfer.chunkCount) return 0;
+    return Math.min(100, Math.round((transfer.sentChunks / transfer.chunkCount) * 100));
+  }
+
+  function normalizeLiveSync(packet) {
+    const contacts = [];
+    const contactById = new Map();
+    (Array.isArray(packet.contacts) ? packet.contacts : []).forEach(function (item, index) {
+      if (!item || typeof item.name !== "string" || typeof item.phone !== "string") return;
+      const id = String(item.id || ("android-contact-" + index));
+      if (contactById.has(id)) return;
+      const contact = {
+        id: id,
+        name: item.name,
+        phone: item.phone,
+        initials: item.initials || initialsText(item.name),
+        color: LIVE_TONES[index % LIVE_TONES.length],
+        rule: "ring"
+      };
+      contactById.set(id, contact);
+      contacts.push(contact);
+    });
+
+    const sims = (Array.isArray(packet.sims) ? packet.sims : []).map(function (item, index) {
+      return {
+        id: String(item && item.id != null ? item.id : index),
+        name: item && item.name ? String(item.name) : t("sim") + " " + (index + 1),
+        number: item && item.number ? String(item.number) : ""
+      };
+    });
+    const simById = new Map();
+    sims.forEach(function (sim) { simById.set(String(sim.id), sim); });
+
+    function matchContact(phone) {
+      const digits = phoneDigits(phone);
+      if (!digits) return null;
+      let found = contacts.find(function (contact) { return phoneDigits(contact.phone) === digits; });
+      if (found) return found;
+      const tail = digits.length >= 9 ? digits.slice(-9) : digits;
+      return contacts.find(function (contact) {
+        const other = phoneDigits(contact.phone);
+        return other.length >= 7 && (digits.endsWith(other) || other.endsWith(digits) || (tail.length >= 7 && other.endsWith(tail)));
+      }) || null;
+    }
+
+    const conversations = (Array.isArray(packet.conversations) ? packet.conversations : []).map(function (item, index) {
+      const contact = matchContact(item.phone) || (item.contactID ? contactById.get(String(item.contactID)) : null) || null;
+      const messages = (Array.isArray(item.messages) ? item.messages : []).map(function (message, messageIndex) {
+        return {
+          id: String(message.id != null ? message.id : ("m-" + index + "-" + messageIndex)),
+          text: String(message.text || ""),
+          date: androidDate(message.date),
+          out: !!message.isOutgoing
+        };
+      }).sort(function (a, b) { return a.date - b.date; });
+      const rawPhone = String(item.phone || (contact && contact.phone) || "");
+      return {
+        id: String(item.id != null ? item.id : rawPhone || ("conversation-" + index)),
+        contactId: contact ? contact.id : null,
+        contactName: contact ? contact.name : String(item.contactName || rawPhone || t("unknownCaller")),
+        phone: rawPhone,
+        messages: messages,
+        simID: item.simID != null && String(item.simID) !== "" ? String(item.simID) : ""
+      };
+    });
+
+    const calls = (Array.isArray(packet.calls) ? packet.calls : []).map(function (item, index) {
+      const contact = matchContact(item.phone);
+      const simID = item.simID != null ? String(item.simID) : "";
+      return {
+        id: String(item.id != null ? item.id : ("call-" + index)),
+        contactId: contact ? contact.id : null,
+        name: String(item.contactName || item.phone || ""),
+        phone: String(item.phone || ""),
+        date: androidDate(item.date),
+        direction: item.direction || "incoming",
+        duration: Math.max(0, Number(item.duration) || 0),
+        simID: simID,
+        sim: simById.has(simID) ? simById.get(simID).name : "",
+        usedSpeaker: null
+      };
+    });
+
+    const device = packet.device && typeof packet.device === "object" ? {
+      batteryLevel: Number.isFinite(Number(packet.device.batteryLevel)) ? Math.max(0, Math.min(100, Number(packet.device.batteryLevel))) : null,
+      charging: packet.device.charging === true
+    } : null;
+
+    return { contacts: contacts, conversations: conversations, calls: calls, sims: sims, device: device };
+  }
+
+  function restoreLiveQueue(live, queued) {
+    queued.forEach(function (entry) {
+      const message = entry.message;
+      let conversation = live.conversations.find(function (item) {
+        return phoneDigits(item.phone) && phoneDigits(item.phone) === phoneDigits(entry.phone);
+      });
+      if (!conversation) {
+        conversation = {
+          id: entry.conversationId || ("queued-" + Date.now().toString(36)),
+          contactId: entry.contactId || null,
+          contactName: entry.contactName || entry.phone || t("unknownCaller"),
+          phone: entry.phone || "",
+          messages: [],
+          simID: message.simID || entry.simID || ""
+        };
+        live.conversations.unshift(conversation);
+      }
+      if (!conversation.messages.some(function (item) { return item.id === message.id; })) {
+        conversation.messages.push(message);
+      }
+    });
+  }
+
+  async function requestLiveSync() {
+    if (!wifiTransport || !state.wifi.connected) return;
+    state.live.syncing = true;
+    render();
+    try {
+      await wifiTransport.sendAppMessage({ v: 1, type: "sync.request" });
+    } catch (error) {
+      state.live.syncing = false;
+      showToast(error && error.message ? error.message : t("liveSendFailed"));
+      render();
+    }
+  }
+
+  function findLiveMessage(id) {
+    for (const conversation of state.live.conversations) {
+      const message = conversation.messages.find(function (item) { return item.id === id; });
+      if (message) return { conversation: conversation, message: message };
+    }
+    return null;
+  }
+
+  function handleLiveMessage(message) {
+    if (!message || message.v !== 1) return;
+    if (message.type === "sync.result") {
+      const queued = [];
+      state.live.conversations.forEach(function (conversation) {
+        conversation.messages.forEach(function (item) {
+          if (item.out && item.deliveryState) {
+            queued.push({
+              phone: conversation.phone,
+              contactId: conversation.contactId,
+              contactName: conversation.contactName,
+              conversationId: conversation.id,
+              simID: conversation.simID,
+              message: item
+            });
+          }
+        });
+      });
+      const live = normalizeLiveSync(message);
+      restoreLiveQueue(live, queued);
+      live.lastSync = Date.now();
+      live.fileTransfer = state.live.fileTransfer;
+      live.fileBuffer = state.live.fileBuffer;
+      live.callState = state.live.callState;
+      state.live = live;
+      render();
+      return;
+    }
+    if (message.type === "sms.sent") {
+      const found = message.messageID ? findLiveMessage(String(message.messageID)) : null;
+      if (found) {
+        found.message.deliveryState = null;
+        found.message.date = androidDate(message.date);
+        state.live.lastSync = Date.now();
+        render();
+        showToast(t("smsSentToast"));
+        return;
+      }
+      appendLiveIncoming(message, true);
+      showToast(t("smsSentToast"));
+      return;
+    }
+    if (message.type === "sms.received") {
+      appendLiveIncoming(message, false);
+      showToast(t("newSmsToast"));
+      return;
+    }
+    if (message.type === "call.started") {
+      showToast(t("callRequested"));
+      return;
+    }
+    if (message.type === "call.state") {
+      state.live.callState = message.detail || "";
+      render();
+      return;
+    }
+    if (message.type === "error") {
+      if (message.messageID) {
+        const found = findLiveMessage(String(message.messageID));
+        if (found) found.message.deliveryState = "failed";
+      }
+      showToast(message.detail || t("liveSendFailed"));
+      render();
+      return;
+    }
+    if (message.type === "file.ack") {
+      const transfer = state.live.fileTransfer;
+      if (!transfer || transfer.id !== message.fileID || Number(message.fileIndex) !== transfer.sentChunks) return;
+      transfer.sentChunks += 1;
+      if (transfer.sentChunks >= transfer.chunkCount) {
+        transfer.state = "saving";
+        transfer.detail = "";
+        render();
+        return;
+      }
+      render();
+      sendLiveFileChunk(transfer, transfer.sentChunks).catch(function (error) {
+        failLiveFile(error && error.message ? error.message : t("fileFailed").replace("{detail}", ""));
+      });
+      return;
+    }
+    if (message.type === "file.received") {
+      const transfer = state.live.fileTransfer;
+      if (!transfer || transfer.id !== message.fileID) return;
+      transfer.state = "sent";
+      transfer.detail = message.fileName || transfer.name;
+      transfer.sentChunks = transfer.chunkCount;
+      state.live.fileBuffer = null;
+      render();
+      showToast(t("fileSent").replace("{name}", transfer.name));
+      return;
+    }
+    if (message.type === "file.error") {
+      const transfer = state.live.fileTransfer;
+      if (!transfer || transfer.id !== message.fileID) return;
+      failLiveFile(message.detail || t("fileSending").replace("{name}", transfer.name).replace("{percent}", transferPercent(transfer)));
+      return;
+    }
+  }
+
+  function appendLiveIncoming(packet, outgoing) {
+    const phone = String(packet.phone || "");
+    const body = String(packet.text || "");
+    if (!phone || !body) return;
+    const date = androidDate(packet.date);
+    const digits = phoneDigits(phone);
+    let conversation = state.live.conversations.find(function (item) {
+      return phoneDigits(item.phone) === digits;
+    });
+    if (!conversation) {
+      const contact = state.live.contacts.find(function (item) {
+        const other = phoneDigits(item.phone);
+        return other && (other === digits || other.endsWith(digits) || digits.endsWith(other));
+      });
+      conversation = {
+        id: String(packet.id || ("live-" + digits)),
+        contactId: contact ? contact.id : null,
+        contactName: contact ? contact.name : String(packet.contactName || phone),
+        phone: phone,
+        messages: [],
+        simID: String(packet.simID || "")
+      };
+      state.live.conversations.unshift(conversation);
+    }
+    const duplicate = conversation.messages.some(function (item) {
+      return item.text === body && !!item.out === !!outgoing && Math.abs(item.date - date) < 8000;
+    });
+    if (!duplicate) {
+      conversation.messages.push({
+        id: String(packet.messageID || ("android-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6))),
+        text: body,
+        date: date,
+        out: !!outgoing
+      });
+    }
+    conversation.messages.sort(function (a, b) { return a.date - b.date; });
+    state.live.lastSync = Date.now();
+    render();
+  }
+
+  function ensureConversationForContact(contact) {
+    const data = dataSource();
+    let conversation = data.conversations.find(function (item) {
+      return (item.contactId && String(item.contactId) === String(contact.id)) ||
+        (phoneDigits(item.phone) && phoneDigits(item.phone) === phoneDigits(contact.phone));
+    });
+    if (conversation) return conversation;
+    if (state.sampleMode) {
+      conversation = { id: "m-" + Date.now().toString(36), contactId: contact.id, sim: "Personal", messages: [] };
+      state.demo.conversations.push(conversation);
+      return conversation;
+    }
+    conversation = {
+      id: "live-" + Date.now().toString(36),
+      contactId: contact.id,
+      contactName: contact.name,
+      phone: contact.phone,
+      messages: [],
+      simID: state.live.sims[0] ? state.live.sims[0].id : ""
+    };
+    state.live.conversations.unshift(conversation);
+    return conversation;
+  }
+
+  function sendLiveMessagePacket(conversation, message) {
+    return wifiTransport.sendAppMessage({
+      v: 1,
+      type: "sms.send",
+      phone: conversation.phone,
+      text: message.text,
+      messageID: message.id,
+      simID: conversation.simID || ""
+    }).catch(function () {
+      message.deliveryState = "failed";
+      showToast(t("liveSendFailed"));
+      render();
+    });
+  }
+
+  function sendLiveMessage(conversation, text) {
+    if (!state.wifi.connected) {
+      showToast(t("connectToSend"));
+      return false;
+    }
+    const messageID = "pwa-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+    const message = { id: messageID, text: text, out: true, date: Date.now(), deliveryState: "waiting" };
+    conversation.messages.push(message);
+    render();
+    sendLiveMessagePacket(conversation, message);
+    return true;
+  }
+
+  function retryLiveMessage(id) {
+    const found = findLiveMessage(id);
+    if (!found || state.sampleMode) return;
+    if (!state.wifi.connected) {
+      showToast(t("connectToSend"));
+      return;
+    }
+    found.message.deliveryState = "waiting";
+    found.message.date = Date.now();
+    render();
+    sendLiveMessagePacket(found.conversation, found.message);
+  }
+
+  function sendLiveCall(phone, name, simID) {
+    const number = String(phone || "").trim();
+    if (!number) return;
+    if (!state.wifi.connected) {
+      showToast(t("connectToSend"));
+      return;
+    }
+    const chosen = simID || (state.live.sims[0] ? state.live.sims[0].id : "");
+    wifiTransport.sendAppMessage({
+      v: 1,
+      type: "call.request",
+      contactName: String(name || number),
+      phone: number,
+      simID: chosen
+    }).then(function () {
+      showToast(t("callRequested"));
+    }).catch(function () {
+      showToast(t("liveSendFailed"));
+    });
+  }
+
+  function failLiveFile(detail) {
+    const transfer = state.live.fileTransfer;
+    if (!transfer) return;
+    transfer.state = "failed";
+    transfer.detail = detail || "";
+    render();
+    showToast(t("fileFailed").replace("{detail}", detail || t("fileSending").replace("{name}", transfer.name).replace("{percent}", transferPercent(transfer))));
+  }
+
+  async function sendLiveFileChunk(transfer, index) {
+    const buffer = state.live.fileBuffer;
+    if (!buffer || !wifiTransport) throw new Error(t("connectToSend"));
+    const start = index * LIVE_FILE_CHUNK;
+    const end = Math.min(buffer.byteLength, start + LIVE_FILE_CHUNK);
+    const bytes = new Uint8Array(buffer, start, end - start);
+    await wifiTransport.sendAppMessage({
+      v: 1,
+      type: "file.chunk",
+      fileID: transfer.id,
+      fileIndex: index,
+      fileChunk: bytesToBase64(bytes)
+    });
+  }
+
+  async function startLiveFileTransfer(transfer) {
+    const buffer = state.live.fileBuffer;
+    if (!buffer) throw new Error(t("fileTooLarge"));
+    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    transfer.hash = digestHex(digest);
+    await wifiTransport.sendAppMessage({
+      v: 1,
+      type: "file.start",
+      fileID: transfer.id,
+      fileName: transfer.name,
+      fileMime: transfer.mime,
+      fileSize: transfer.size,
+      fileChunkCount: transfer.chunkCount,
+      fileHash: transfer.hash
+    });
+    await sendLiveFileChunk(transfer, 0);
+  }
+
+  async function chooseLiveFile(file) {
+    if (!file) return;
+    if (state.sampleMode || !state.wifi.connected) {
+      showToast(t("connectToSend"));
+      return;
+    }
+    if (!file.size || file.size > LIVE_FILE_MAX) {
+      showToast(t("fileTooLarge"));
+      return;
+    }
+    const active = state.live.fileTransfer;
+    if (active && ["sending", "saving"].includes(active.state)) {
+      showToast(t("fileSending").replace("{name}", active.name).replace("{percent}", transferPercent(active)));
+      return;
+    }
+    try {
+      if (!window.crypto || !window.crypto.subtle) throw new Error(t("wifiUnsupported"));
+      const buffer = await file.arrayBuffer();
+      const chunkCount = Math.ceil(buffer.byteLength / LIVE_FILE_CHUNK);
+      const transfer = {
+        id: "file-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+        name: file.name || "file",
+        mime: file.type || "application/octet-stream",
+        size: buffer.byteLength,
+        chunkCount: chunkCount,
+        sentChunks: 0,
+        state: "sending",
+        detail: ""
+      };
+      state.live.fileBuffer = buffer;
+      state.live.fileTransfer = transfer;
+      render();
+      await startLiveFileTransfer(transfer);
+      render();
+    } catch (error) {
+      if (state.live.fileTransfer) {
+        failLiveFile(error && error.message ? error.message : "");
+      } else {
+        showToast(error && error.message ? error.message : t("liveSendFailed"));
+      }
+    }
+  }
+
+  async function retryLiveFile() {
+    const transfer = state.live.fileTransfer;
+    if (!transfer || transfer.state !== "failed" || !state.live.fileBuffer) return;
+    if (!state.wifi.connected) {
+      showToast(t("connectToSend"));
+      return;
+    }
+    transfer.sentChunks = 0;
+    transfer.state = "sending";
+    transfer.detail = "";
+    render();
+    try {
+      await startLiveFileTransfer(transfer);
+      render();
+    } catch (error) {
+      failLiveFile(error && error.message ? error.message : "");
+    }
+  }
+
+  function cancelLiveFile() {
+    const transfer = state.live.fileTransfer;
+    if (!transfer) return;
+    if (wifiTransport && state.wifi.connected && ["sending", "saving"].includes(transfer.state)) {
+      wifiTransport.sendAppMessage({ v: 1, type: "file.cancel", fileID: transfer.id }).catch(function () {});
+    }
+    state.live.fileTransfer = null;
+    state.live.fileBuffer = null;
+    render();
+    showToast(t("fileCancel"));
+  }
+
   function latestMessage(conversation) {
     return conversation.messages.slice().sort(function (a, b) { return b.date - a.date; })[0] || null;
   }
@@ -300,6 +877,17 @@
     return '<section class="empty-state"><span class="empty-icon">' + icon("phone", 24) + '</span><h2>' + esc(message) + '</h2>' + (extra ? '<p>' + esc(extra) + '</p>' : '') + '</section>';
   }
 
+  function emptyListState(query, emptyKey) {
+    if (state.sampleMode) return emptyState(query ? t("noResults") : t(emptyKey), "");
+    return emptyState(state.wifi.connected ? t("liveEmptyHint") : t("noRealData"), state.wifi.connected ? "" : t("pairingUnavailable"));
+  }
+
+  function listSubtitle() {
+    if (state.sampleMode) return t("localBadge");
+    if (state.wifi.connected) return state.live.syncing ? t("liveSyncing") : (state.live.lastSync ? t("liveBadge") : t("liveUnavailable"));
+    return t("liveUnavailable");
+  }
+
   function connectionCard() {
     const wifi = state.wifi || { phase: "disconnected", connected: false, paired: false, deviceName: "", detail: "" };
     const busy = ["scanning", "negotiating", "offerReady", "authenticating"].includes(wifi.phase);
@@ -309,7 +897,9 @@
       wifi.phase === "offerReady" ? t("wifiWaiting") :
       wifi.phase === "authenticating" ? t("wifiAuthenticating") :
       wifi.phase === "error" ? t("wifiError") : t("wifiReady");
-    const note = wifi.detail || (wifi.connected ? t("wifiStatusConnected") : t("wifiSameNetwork"));
+    const liveNote = state.live.syncing ? t("liveSyncing") :
+      state.live.lastSync ? t("liveLastSync").replace("{time}", timeText(state.live.lastSync)) : t("wifiStatusConnected");
+    const note = wifi.detail || (wifi.connected ? liveNote : t("wifiSameNetwork"));
     const controls = wifi.connected
       ? '<button class="button button-secondary" type="button" data-action="wifi-disconnect">' + esc(t("wifiDisconnect")) + '</button>'
       : '<button class="button button-primary" type="button" data-action="wifi-pair"' + (busy ? ' disabled' : '') + '>' + esc(t("wifiPair")) + '</button>';
@@ -321,6 +911,33 @@
       '<p class="connection-note">' + esc(note) + '</p><div class="wifi-actions">' + controls +
       (wifi.paired ? '<button class="button button-danger" type="button" data-action="wifi-forget">' + esc(t("wifiForget")) + '</button>' : '') +
       '</div></section>';
+  }
+
+  function liveFileCard() {
+    if (state.sampleMode || !state.wifi.connected) return "";
+    const transfer = state.live.fileTransfer;
+    let status = "";
+    if (transfer) {
+      const percent = transferPercent(transfer);
+      let text = t("fileSending").replace("{name}", transfer.name).replace("{percent}", percent);
+      if (transfer.state === "saving") text = t("fileSaving");
+      else if (transfer.state === "sent") text = t("fileSent").replace("{name}", transfer.name);
+      else if (transfer.state === "failed") text = t("fileFailed").replace("{detail}", transfer.detail || "");
+      let actions = "";
+      if (transfer.state === "failed") {
+        actions = '<button class="button button-primary" type="button" data-action="live-file-retry">' + esc(t("fileRetry")) + '</button>' +
+          '<button class="button button-secondary" type="button" data-action="live-file-cancel">' + esc(t("fileCancel")) + '</button>';
+      } else if (transfer.state !== "sent") {
+        actions = '<button class="button button-secondary" type="button" data-action="live-file-cancel">' + esc(t("fileCancel")) + '</button>';
+      }
+      status = '<div class="muted-note"><p role="status">' + esc(text) + '</p>' +
+        (["sending", "saving"].includes(transfer.state) ? '<progress max="100" value="' + percent + '">' + percent + '%</progress>' : '') +
+        (actions ? '<div class="wifi-actions">' + actions + '</div>' : '') + '</div>';
+    }
+    return '<section class="section-block"><div class="section-heading"><h2>' + esc(t("fileShareTitle")) + '</h2></div>' +
+      '<div class="settings-card"><p class="muted-note">' + esc(t("fileShareHint")) + '</p>' +
+      '<label class="button button-secondary button-wide">' + icon("export", 17) + '<span>' + esc(t("fileChoose")) + '</span>' +
+      '<input type="file" hidden data-change="live-file"></label>' + status + '</div></section>';
   }
 
   function offlineBanner() {
@@ -363,20 +980,21 @@
     const data = sampleData();
     const calls = data.calls.slice().sort(function (a, b) { return b.date - a.date; });
     const conversations = data.conversations.slice().sort(function (a, b) { return (latestMessage(b) || {}).date - (latestMessage(a) || {}).date; });
-    const recentCalls = state.sampleMode && calls.length
+    const recentCalls = calls.length
       ? calls.slice(0, 2).map(function (call) { return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true)); }).join("")
-      : emptyState(state.sampleMode ? t("emptyCalls") : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
-    const recentMessages = state.sampleMode && conversations.length
+      : emptyListState("", "emptyCalls");
+    const recentMessages = conversations.length
       ? conversations.slice(0, 2).map(function (conversation) {
         const message = latestMessage(conversation);
-        const contact = contactFor(conversation.contactId) || {};
-        return recordRowButton({ id: conversation.id, contactId: conversation.contactId }, "open-thread", contact.name || "", message ? message.text + " · " + timeText(message.date) : "");
+        const contact = displayContactForConversation(conversation);
+        return recordRowButton({ id: conversation.id, contactId: conversation.contactId, name: contact.name, phone: contact.phone }, "open-thread", contact.name, message ? message.text + " · " + timeText(message.date) : "");
       }).join("")
-      : emptyState(state.sampleMode ? t("emptyMessages") : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
+      : emptyListState("", "emptyMessages");
+    const hasStats = state.sampleMode || data.calls.length || data.conversations.length || data.contacts.length;
 
     return '<section class="home-hero"><p class="eyebrow">' + esc(state.sampleMode ? t("sampleMode") : t("appName")) + '</p><h1>' + esc(t("greeting")) + '</h1><p class="hero-copy">' + esc(t("greetingSub")) + '</p></section>' +
-      offlineBanner() + connectionCard() + modeNotice() +
-      (state.sampleMode ? '<section class="stats-grid" aria-label="' + esc(t("sampleOnly")) + '"><article class="stat-card"><span>' + esc(t("callsCount")) + '</span><strong>' + data.calls.length + '</strong></article><article class="stat-card"><span>' + esc(t("messagesCount")) + '</span><strong>' + data.conversations.length + '</strong></article><article class="stat-card"><span>' + esc(t("contactsCount")) + '</span><strong>' + data.contacts.length + '</strong></article></section>' : '') +
+      offlineBanner() + connectionCard() + modeNotice() + liveFileCard() +
+      (hasStats ? '<section class="stats-grid" aria-label="' + esc(state.sampleMode ? t("sampleOnly") : t("liveBadge")) + '"><article class="stat-card"><span>' + esc(t("callsCount")) + '</span><strong>' + data.calls.length + '</strong></article><article class="stat-card"><span>' + esc(t("messagesCount")) + '</span><strong>' + data.conversations.length + '</strong></article><article class="stat-card"><span>' + esc(t("contactsCount")) + '</span><strong>' + data.contacts.length + '</strong></article></section>' : '') +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("quickSearch")) + '</h2></div><div class="quick-actions"><button class="quick-action" type="button" data-action="go-search">' + icon("search", 20) + '<span>' + esc(t("search")) + '</span></button><button class="quick-action" type="button" data-action="go-call-log">' + icon("list", 20) + '<span>' + esc(t("callLog")) + '</span></button></div></section>' +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("recentCalls")) + '</h2><button class="text-button" type="button" data-action="go-tab" data-tab="calls">' + esc(t("seeAll")) + '</button></div>' + recentCalls + '</section>' +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("recentMessages")) + '</h2><button class="text-button" type="button" data-action="go-tab" data-tab="messages">' + esc(t("seeAll")) + '</button></div>' + recentMessages + '</section>' +
@@ -400,27 +1018,29 @@
     if (calls.length) body = '<div class="record-list">' + calls.map(function (call) {
       return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true), '<span class="row-end">' + (call.direction === "missed" ? '<span class="missed-dot" aria-label="' + esc(t("missed")) + '"></span>' : icon("chevron", 16)) + '</span>');
     }).join("") + '</div>';
-    else body = emptyState(state.sampleMode ? (query ? t("noResults") : t("emptyCalls")) : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
-    return pageHeading(t("calls"), state.sampleMode ? t("localBadge") : t("liveUnavailable"), action) + modeNotice() + listSearch(query, "calls-search", t("searchPlaceholder"), true) + body;
+    else body = emptyListState(query, "emptyCalls");
+    return pageHeading(t("calls"), listSubtitle(), action) + modeNotice() + listSearch(query, "calls-search", t("searchPlaceholder"), true) + body;
   }
 
   function renderMessages(route) {
     const query = route.data.query || "";
     const conversations = sampleData().conversations.slice().sort(function (a, b) { return (latestMessage(b) || {}).date - (latestMessage(a) || {}).date; }).filter(function (conversation) {
-      const contact = contactFor(conversation.contactId) || {};
+      const contact = displayContactForConversation(conversation);
       return !query || matches(contact.name, query) || matches(contact.phone, query) || conversation.messages.some(function (message) { return matches(message.text, query); });
     });
     const action = '<button type="button" class="button button-primary heading-action" data-action="new-message">' + icon("message", 17) + '<span>' + esc(t("compose")) + '</span></button>';
     let body = "";
     if (conversations.length) body = '<div class="record-list">' + conversations.map(function (conversation) {
-      const contact = contactFor(conversation.contactId) || {};
+      const contact = displayContactForConversation(conversation);
       const last = latestMessage(conversation) || {};
-      const rule = contact.rule || "ring";
-      return '<button type="button" class="record-row" data-action="open-thread" data-id="' + esc(conversation.id) + '">' + avatar({ contactId: conversation.contactId }, 46) +
-        '<span class="record-copy"><span class="record-top"><strong>' + esc(contact.name || "") + '</strong><time>' + esc(timeText(last.date)) + '</time></span><small class="ellipsis">' + esc(last.text || "") + '</small><span class="record-meta"><span>' + esc(conversation.sim || "") + '</span><span class="rule-chip rule-' + esc(rule) + '">' + esc(notificationLabel(rule)) + '</span></span></span>' + icon("chevron", 16) + '</button>';
+      const rule = state.sampleMode ? (contact.rule || "ring") : "";
+      const simLabel = conversationSimLabel(conversation);
+      const meta = '<span>' + esc(simLabel) + '</span>' + (state.sampleMode ? '<span class="rule-chip rule-' + esc(rule) + '">' + esc(notificationLabel(rule)) + '</span>' : '');
+      return '<button type="button" class="record-row" data-action="open-thread" data-id="' + esc(conversation.id) + '">' + avatar(contact, 46) +
+        '<span class="record-copy"><span class="record-top"><strong>' + esc(contact.name) + '</strong><time>' + esc(timeText(last.date)) + '</time></span><small class="ellipsis">' + esc(last.text || "") + '</small><span class="record-meta">' + meta + '</span></span>' + icon("chevron", 16) + '</button>';
     }).join("") + '</div>';
-    else body = emptyState(state.sampleMode ? (query ? t("noResults") : t("emptyMessages")) : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
-    return pageHeading(t("messages"), state.sampleMode ? t("localBadge") : t("liveUnavailable"), action) + modeNotice() + listSearch(query, "messages-search", t("searchPlaceholder"), true) + body;
+    else body = emptyListState(query, "emptyMessages");
+    return pageHeading(t("messages"), listSubtitle(), action) + modeNotice() + listSearch(query, "messages-search", t("searchPlaceholder"), true) + body;
   }
 
   function renderContacts(route) {
@@ -430,43 +1050,62 @@
     });
     const body = contacts.length
       ? '<div class="record-list">' + contacts.map(function (contact) {
-        return recordRowButton(contact, "open-contact", contact.name, contact.phone, '<span class="record-trailing"><span class="rule-chip rule-' + esc(contact.rule || "ring") + '">' + esc(notificationLabel(contact.rule || "ring")) + '</span>' + icon("chevron", 16) + '</span>');
+        return recordRowButton(contact, "open-contact", contact.name, contact.phone, '<span class="record-trailing">' + (state.sampleMode ? '<span class="rule-chip rule-' + esc(contact.rule || "ring") + '">' + esc(notificationLabel(contact.rule || "ring")) + '</span>' : '') + icon("chevron", 16) + '</span>');
       }).join("") + '</div>'
-      : emptyState(state.sampleMode ? (query ? t("noResults") : t("emptyContacts")) : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
-    return pageHeading(t("contacts"), state.sampleMode ? t("localBadge") : t("liveUnavailable")) + modeNotice() + listSearch(query, "contacts-search", t("searchPlaceholder"), true) + body;
+      : emptyListState(query, "emptyContacts");
+    return pageHeading(t("contacts"), listSubtitle()) + modeNotice() + listSearch(query, "contacts-search", t("searchPlaceholder"), true) + body;
   }
 
   function renderThread(route) {
     const conversation = conversationFor(route.data.id);
-    if (!conversation) return pageHeading(t("messages"), t("noRealData")) + emptyState(t("noRealData"), t("pairingUnavailable"));
-    const contact = contactFor(conversation.contactId) || {};
+    if (!conversation) return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("messages"), listSubtitle()) + emptyListState("", "emptyMessages");
+    const contact = displayContactForConversation(conversation);
     const messages = conversation.messages.slice().sort(function (a, b) { return a.date - b.date; });
+    let simControl = "";
+    if (state.sampleMode) {
+      simControl = '<div class="thread-sim"><label for="thread-sim">' + esc(t("sim")) + '</label><select id="thread-sim" data-change="sim" data-id="' + esc(conversation.id) + '"><option' + (conversation.sim === "Personal" ? ' selected' : '') + '>Personal</option><option' + (conversation.sim === "Travel" ? ' selected' : '') + '>Travel</option></select><label for="thread-rule">' + esc(t("notificationRules")) + '</label><select id="thread-rule" data-change="rule" data-id="' + esc(contact.id) + '"><option value="ring"' + (contact.rule === "ring" ? ' selected' : '') + '>' + esc(t("ring")) + '</option><option value="silent"' + (contact.rule === "silent" ? ' selected' : '') + '>' + esc(t("silent")) + '</option><option value="muted"' + (contact.rule === "muted" ? ' selected' : '') + '>' + esc(t("muted")) + '</option></select><span>' + esc(t("sampleOnly")) + '</span></div>';
+    } else if ((state.live.sims || []).length) {
+      simControl = '<div class="thread-sim"><label for="thread-sim">' + esc(t("sim")) + '</label><select id="thread-sim" data-change="sim" data-id="' + esc(conversation.id) + '">' + state.live.sims.map(function (sim) {
+        return '<option value="' + esc(sim.id) + '"' + (String(conversation.simID || "") === String(sim.id) ? ' selected' : '') + '>' + esc(sim.name) + '</option>';
+      }).join("") + '</select></div>';
+    }
     return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' +
-      '<section class="thread-heading">' + avatar({ contactId: conversation.contactId }, 48) + '<div class="record-copy"><h1>' + esc(contact.name || "") + '</h1><small>' + esc(contact.phone || "") + '</small></div><span class="rule-chip rule-' + esc(contact.rule || "ring") + '">' + esc(notificationLabel(contact.rule || "ring")) + '</span></section>' +
-      modeNotice() + '<div class="thread-sim"><label for="thread-sim">' + esc(t("sim")) + '</label><select id="thread-sim" data-change="sim" data-id="' + esc(conversation.id) + '"><option' + (conversation.sim === "Personal" ? ' selected' : '') + '>Personal</option><option' + (conversation.sim === "Travel" ? ' selected' : '') + '>Travel</option></select><label for="thread-rule">' + esc(t("notificationRules")) + '</label><select id="thread-rule" data-change="rule" data-id="' + esc(contact.id) + '"><option value="ring"' + (contact.rule === "ring" ? ' selected' : '') + '>' + esc(t("ring")) + '</option><option value="silent"' + (contact.rule === "silent" ? ' selected' : '') + '>' + esc(t("silent")) + '</option><option value="muted"' + (contact.rule === "muted" ? ' selected' : '') + '>' + esc(t("muted")) + '</option></select><span>' + esc(t("sampleOnly")) + '</span></div>' +
+      '<section class="thread-heading">' + avatar(contact, 48) + '<div class="record-copy"><h1>' + esc(contact.name) + '</h1><small>' + esc(contact.phone) + '</small></div>' + (state.sampleMode ? '<span class="rule-chip rule-' + esc(contact.rule || "ring") + '">' + esc(notificationLabel(contact.rule || "ring")) + '</span>' : '') + '</section>' +
+      modeNotice() + simControl +
       '<section class="thread-messages" aria-label="' + esc(t("messages")) + '">' + messages.map(function (message) {
-        return '<article class="message-bubble ' + (message.out ? "outgoing" : "incoming") + '"><p>' + esc(message.text) + '</p><time>' + esc(dateText(message.date, true)) + '</time>' + (message.out ? '<small>' + esc(t("sampleOnly")) + '</small>' : '') + '</article>';
+        let status = "";
+        if (message.out) {
+          if (state.sampleMode) status = '<small>' + esc(t("sampleOnly")) + '</small>';
+          else if (message.deliveryState === "waiting") status = '<small>' + esc(t("waitingToSend")) + '</small>';
+          else if (message.deliveryState === "failed") status = '<small><button type="button" class="text-button" data-action="retry-message" data-id="' + esc(message.id) + '">' + esc(t("failedToSend")) + '</button></small>';
+        }
+        return '<article class="message-bubble ' + (message.out ? "outgoing" : "incoming") + '"><p>' + esc(message.text) + '</p><time>' + esc(dateText(message.date, true)) + '</time>' + status + '</article>';
       }).join("") + '</section>' +
-      '<form class="composer" data-form="send-message"><label class="visually-hidden" for="message-draft">' + esc(t("messagePlaceholder")) + '</label><textarea id="message-draft" rows="1" data-focus-key="message-draft" data-input="draft" placeholder="' + esc(t("messagePlaceholder")) + '"' + (route.data.draft ? ' value="' + esc(route.data.draft) + '"' : '') + '>' + esc(route.data.draft || "") + '</textarea><button class="send-button" type="submit" aria-label="' + esc(t("send")) + '">' + icon("send", 19) + '</button></form><p class="form-footnote">' + esc(t("sampleCopy")) + '</p>';
+      '<form class="composer" data-form="send-message"><label class="visually-hidden" for="message-draft">' + esc(state.sampleMode ? t("messagePlaceholder") : t("liveMessagePlaceholder")) + '</label><textarea id="message-draft" rows="1" data-focus-key="message-draft" data-input="draft" placeholder="' + esc(state.sampleMode ? t("messagePlaceholder") : t("liveMessagePlaceholder")) + '"' + (route.data.draft ? ' value="' + esc(route.data.draft) + '"' : '') + '>' + esc(route.data.draft || "") + '</textarea><button class="send-button" type="submit" aria-label="' + esc(t("send")) + '">' + icon("send", 19) + '</button></form>' +
+      (state.sampleMode ? '<p class="form-footnote">' + esc(t("sampleCopy")) + '</p>' : '');
   }
 
   function renderContactDetail(route) {
     const contact = contactFor(route.data.id);
-    if (!contact) return pageHeading(t("contacts"), t("noRealData")) + emptyState(t("noRealData"), t("pairingUnavailable"));
+    if (!contact) return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("contacts"), listSubtitle()) + emptyListState("", "emptyContacts");
+    const ruleCard = state.sampleMode
+      ? '<section class="settings-card"><div class="setting-line"><div><strong>' + esc(t("notificationRules")) + '</strong><small>' + esc(t("sampleOnly")) + '</small></div><select aria-label="' + esc(t("notificationRules")) + '" data-change="rule" data-id="' + esc(contact.id) + '"><option value="ring"' + (contact.rule === "ring" ? ' selected' : '') + '>' + esc(t("ring")) + '</option><option value="silent"' + (contact.rule === "silent" ? ' selected' : '') + '>' + esc(t("silent")) + '</option><option value="muted"' + (contact.rule === "muted" ? ' selected' : '') + '>' + esc(t("muted")) + '</option></select></div></section>'
+      : '';
     return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + modeNotice() +
-      '<section class="contact-profile"><div class="profile-avatar">' + avatar(contact, 82) + '</div><h1>' + esc(contact.name) + '</h1><p class="phone-number">' + esc(contact.phone) + '</p><div class="profile-actions"><button class="button button-secondary" type="button" data-action="demo-call" data-id="' + esc(contact.id) + '">' + icon("call", 17) + '<span>' + esc(t("call")) + '</span></button><button class="button button-primary" type="button" data-action="message-contact" data-id="' + esc(contact.id) + '">' + icon("message", 17) + '<span>' + esc(t("message")) + '</span></button></div></section>' +
-      '<section class="settings-card"><div class="setting-line"><div><strong>' + esc(t("notificationRules")) + '</strong><small>' + esc(t("sampleOnly")) + '</small></div><select aria-label="' + esc(t("notificationRules")) + '" data-change="rule" data-id="' + esc(contact.id) + '"><option value="ring"' + (contact.rule === "ring" ? ' selected' : '') + '>' + esc(t("ring")) + '</option><option value="silent"' + (contact.rule === "silent" ? ' selected' : '') + '>' + esc(t("silent")) + '</option><option value="muted"' + (contact.rule === "muted" ? ' selected' : '') + '>' + esc(t("muted")) + '</option></select></div></section>' +
-      '<aside class="notice-card"><span>' + icon("info", 18) + '</span><p>' + esc(t("demoCall")) + '</p></aside>';
+      '<section class="contact-profile"><div class="profile-avatar">' + avatar(contact, 82) + '</div><h1>' + esc(contact.name) + '</h1><p class="phone-number">' + esc(contact.phone) + '</p><div class="profile-actions"><button class="button button-secondary" type="button" data-action="demo-call" data-phone="' + esc(contact.phone) + '" data-name="' + esc(contact.name) + '">' + icon("call", 17) + '<span>' + esc(t("call")) + '</span></button><button class="button button-primary" type="button" data-action="message-contact" data-id="' + esc(contact.id) + '">' + icon("message", 17) + '<span>' + esc(t("message")) + '</span></button></div></section>' +
+      ruleCard +
+      '<aside class="notice-card"><span>' + icon("info", 18) + '</span><p>' + esc(state.sampleMode ? t("demoCall") : t("callLimit")) + '</p></aside>';
   }
 
   function renderCompose(route) {
-    if (!state.sampleMode) {
-      return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("newMessage"), t("liveUnavailable")) + emptyState(t("noRealData"), t("pairingUnavailable")) + '<button class="button button-primary" type="button" data-action="enter-sample">' + esc(t("trySample")) + '</button>';
-    }
-    const contacts = state.demo.contacts;
+    const contacts = sampleData().contacts;
     const selected = route.data.contactId || "";
-    return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("newMessage"), t("sampleCopy")) + modeNotice() +
-      '<form class="compose-form" data-form="compose-message"><label for="compose-contact">' + esc(t("chooseContact")) + '</label><select id="compose-contact" required data-change="compose-contact"><option value="">' + esc(t("selectContact")) + '</option>' + contacts.map(function (contact) { return '<option value="' + esc(contact.id) + '"' + (selected === contact.id ? ' selected' : '') + '>' + esc(contact.name) + ' · ' + esc(contact.phone) + '</option>'; }).join("") + '</select><label for="compose-text">' + esc(t("message")) + '</label><textarea id="compose-text" rows="5" required data-focus-key="compose-text" data-input="compose-draft" placeholder="' + esc(t("messagePlaceholder")) + '">' + esc(route.data.text || "") + '</textarea><p class="form-footnote">' + esc(t("localSent")) + '</p><button class="button button-primary button-wide" type="submit">' + icon("send", 17) + '<span>' + esc(t("send")) + '</span></button></form>';
+    if (!contacts.length) {
+      return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("newMessage"), listSubtitle()) + modeNotice() +
+        emptyListState("", "emptyContacts") + (state.wifi.connected ? '' : '<button class="button button-primary" type="button" data-action="enter-sample">' + esc(t("trySample")) + '</button>');
+    }
+    return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("newMessage"), state.sampleMode ? t("sampleCopy") : listSubtitle()) + modeNotice() +
+      '<form class="compose-form" data-form="compose-message"><label for="compose-contact">' + esc(t("chooseContact")) + '</label><select id="compose-contact" required data-change="compose-contact"><option value="">' + esc(t("selectContact")) + '</option>' + contacts.map(function (contact) { return '<option value="' + esc(contact.id) + '"' + (selected === contact.id ? ' selected' : '') + '>' + esc(contact.name) + ' · ' + esc(contact.phone) + '</option>'; }).join("") + '</select><label for="compose-text">' + esc(t("message")) + '</label><textarea id="compose-text" rows="5" required data-focus-key="compose-text" data-input="compose-draft" placeholder="' + esc(state.sampleMode ? t("messagePlaceholder") : t("liveMessagePlaceholder")) + '">' + esc(route.data.text || "") + '</textarea>' + (state.sampleMode ? '<p class="form-footnote">' + esc(t("localSent")) + '</p>' : '') + '<button class="button button-primary button-wide" type="submit">' + icon("send", 17) + '<span>' + esc(t("send")) + '</span></button></form>';
   }
 
   function pushRecentSearch(query) {
@@ -480,10 +1119,10 @@
 
   function searchGroups(query) {
     const data = sampleData();
-    if (!query || !state.sampleMode) return { messages: [], calls: [], contacts: [] };
+    if (!query) return { messages: [], calls: [], contacts: [] };
     const messages = [];
     data.conversations.forEach(function (conversation) {
-      const contact = contactFor(conversation.contactId) || {};
+      const contact = displayContactForConversation(conversation);
       conversation.messages.forEach(function (message) {
         if (matches(message.text, query)) messages.push({ conversation: conversation, message: message, contact: contact });
       });
@@ -508,9 +1147,9 @@
     if (!query.trim()) {
       content = state.recentSearches.length
         ? '<div class="section-heading"><h2>' + esc(t("recentSearches")) + '</h2><button class="text-button" type="button" data-action="clear-searches">' + esc(t("clear")) + '</button></div><div class="recent-searches">' + state.recentSearches.map(function (term) { return '<button type="button" class="recent-search" data-action="use-recent" data-query="' + esc(term) + '">' + icon("clock", 15) + '<span>' + esc(term) + '</span></button>'; }).join("") + '</div>'
-        : emptyState(state.sampleMode ? t("searchAll") : t("noRealData"), state.sampleMode ? t("sampleCopy") : t("pairingUnavailable"));
+        : emptyState(t("searchAll"), state.sampleMode ? t("sampleCopy") : (state.wifi.connected ? "" : t("pairingUnavailable")));
     } else if (!hasResults) {
-      content = emptyState(state.sampleMode ? t("noResults") : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable"));
+      content = emptyState(t("noResults"), state.sampleMode ? "" : (state.wifi.connected ? "" : t("pairingUnavailable")));
     } else {
       if (groups.messages.length) content += '<section class="search-group"><h2>' + esc(t("messages")) + '</h2>' + groups.messages.map(function (result) { return searchResult("search-thread", result.conversation.id, result.contact.name, result.message.text, "message"); }).join("") + '</section>';
       if (groups.calls.length) content += '<section class="search-group"><h2>' + esc(t("calls")) + '</h2>' + groups.calls.map(function (call) { return searchResult("search-call", call.id, personName(call), t(call.direction) + " · " + dateText(call.date, true), "call"); }).join("") + '</section>';
@@ -544,20 +1183,22 @@
     const calls = callLogResults(route);
     const options = [["all", "allDates"], ["week", "last7Days"], ["month", "last30Days"], ["custom", "customRange"]];
     return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' +
-      pageHeading(t("callLog"), state.sampleMode ? t("localBadge") : t("liveUnavailable"), '<button type="button" class="button button-secondary heading-action" data-action="export-log"' + ((!state.sampleMode || !calls.length) ? ' disabled' : '') + '>' + icon("export", 17) + '<span>' + esc(t("export")) + '</span></button>') + modeNotice() +
+      pageHeading(t("callLog"), listSubtitle(), '<button type="button" class="button button-secondary heading-action" data-action="export-log"' + (!calls.length ? ' disabled' : '') + '>' + icon("export", 17) + '<span>' + esc(t("export")) + '</span></button>') + modeNotice() +
       '<div class="call-log-tools"><label class="field-label" for="call-range">' + esc(t("dateRange")) + '</label><select id="call-range" data-change="call-range">' + options.map(function (option) { return '<option value="' + option[0] + '"' + (range === option[0] ? ' selected' : '') + '>' + esc(t(option[1])) + '</option>'; }).join("") + '</select>' +
       (range === "custom" ? '<div class="date-range-fields"><label>' + esc(t("from")) + '<input type="date" data-change="call-from" value="' + esc(route.data.from || "") + '"></label><label>' + esc(t("to")) + '<input type="date" data-change="call-to" value="' + esc(route.data.to || "") + '"></label></div>' : '') +
       '<label class="field-label" for="call-log-search">' + esc(t("search")) + '</label><input id="call-log-search" class="plain-input" type="search" data-focus-key="call-log-search" data-input="call-log-query" value="' + esc(route.data.query || "") + '" placeholder="' + esc(t("searchPlaceholder")) + '"></div>' +
-      (calls.length ? '<div class="record-list">' + calls.map(function (call) { return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true) + (call.duration ? " · " + durationText(call.duration) : ""), '<span class="record-call-meta">' + esc(call.sim || "") + (call.usedSpeaker ? ' · ' + esc(t("speakerUsed")) : "") + '</span>'); }).join("") + '</div>' : emptyState(state.sampleMode ? t("noCallsRange") : t("noRealData"), state.sampleMode ? "" : t("pairingUnavailable")));
+      (calls.length ? '<div class="record-list">' + calls.map(function (call) { return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true) + (call.duration ? " · " + durationText(call.duration) : ""), '<span class="record-call-meta">' + esc(call.sim || "") + (call.usedSpeaker ? ' · ' + esc(t("speakerUsed")) : "") + '</span>'); }).join("") + '</div>' : emptyListState(route.data.query, "noCallsRange"));
   }
 
   function renderCallDetail(route) {
     const call = callFor(route.data.id);
-    if (!call) return pageHeading(t("callDetails"), t("noRealData")) + emptyState(t("noRealData"), t("pairingUnavailable"));
+    if (!call) return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("callDetails"), listSubtitle()) + emptyListState("", "emptyCalls");
+    const phone = personPhone(call);
+    const name = personName(call);
     return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + modeNotice() +
-      '<section class="detail-card"><div class="detail-avatar">' + avatar(call, 76) + '</div><h1>' + esc(personName(call)) + '</h1><p class="phone-number">' + esc(personPhone(call)) + '</p><span class="direction-chip ' + (call.direction === "missed" ? "is-missed" : "") + '">' + icon("call", 15) + esc(t(call.direction)) + '</span>' +
+      '<section class="detail-card"><div class="detail-avatar">' + avatar(call, 76) + '</div><h1>' + esc(name) + '</h1><p class="phone-number">' + esc(phone) + '</p><span class="direction-chip ' + (call.direction === "missed" ? "is-missed" : "") + '">' + icon("call", 15) + esc(t(call.direction)) + '</span>' +
       '<p class="phone-number call-detail-date">' + esc(dateText(call.date, true)) + '</p><dl class="detail-list"><div><dt>' + esc(t("duration")) + '</dt><dd>' + esc(durationText(call.duration)) + '</dd></div><div><dt>' + esc(t("sim")) + '</dt><dd>' + esc(call.sim || "—") + '</dd></div>' + (call.usedSpeaker === true ? '<div><dt>' + esc(t("speakerUsed")) + '</dt><dd>✓</dd></div>' : '') + '</dl>' +
-      '<button class="button button-secondary button-wide" type="button" data-action="demo-call" data-id="' + esc(call.contactId || "") + '">' + icon("call", 17) + '<span>' + esc(t("call")) + '</span></button></section>';
+      '<button class="button button-secondary button-wide" type="button" data-action="demo-call" data-phone="' + esc(phone) + '" data-name="' + esc(name) + '">' + icon("call", 17) + '<span>' + esc(t("call")) + '</span></button></section>';
   }
 
   function renderSettings() {
@@ -569,8 +1210,8 @@
     const dataControl = state.sampleMode
       ? '<button class="button button-danger button-wide" type="button" data-action="clear-sample">' + icon("trash", 17) + '<span>' + esc(t("clearDemoData")) + '</span></button>'
       : (state.recentSearches.length
-        ? '<p class="muted-note">' + esc(t("noCopiedData")) + '</p><button class="button button-secondary button-wide" type="button" data-action="clear-searches">' + esc(t("recentSearches")) + ' · ' + esc(t("clear")) + '</button>'
-        : '<p class="muted-note">' + esc(t("noCopiedData")) + '</p>');
+        ? '<p class="muted-note">' + esc(t("noCopiedData")) + '</p><p class="muted-note">' + esc(t("liveStorageNote")) + '</p><button class="button button-secondary button-wide" type="button" data-action="clear-searches">' + esc(t("recentSearches")) + ' · ' + esc(t("clear")) + '</button>'
+        : '<p class="muted-note">' + esc(t("noCopiedData")) + '</p><p class="muted-note">' + esc(t("liveStorageNote")) + '</p>');
     return pageHeading(t("settings"), t("tagline")) + modeNotice() + offlineBanner() +
       '<section class="settings-section"><h2>' + esc(t("connection")) + '</h2>' + connectionCard() + '</section>' +
       '<section class="settings-section"><h2>' + esc(t("shellStatus")) + '</h2>' + shellCard() + '</section>' +
@@ -656,7 +1297,7 @@
   }
 
   function openThread(id) {
-    if (!state.sampleMode || !conversationFor(id)) {
+    if (!conversationFor(id)) {
       showToast(t("sampleUnavailable"));
       return;
     }
@@ -664,22 +1305,17 @@
   }
 
   function openContact(id) {
-    if (!state.sampleMode || !contactFor(id)) return;
+    if (!contactFor(id)) return;
     pushRoute("contact-detail", { id: id });
   }
 
   function openCall(id) {
-    if (!state.sampleMode || !callFor(id)) return;
+    if (!callFor(id)) return;
     pushRoute("call-detail", { id: id });
   }
 
   function createOrFindConversation(contact) {
-    let conversation = state.demo.conversations.find(function (item) { return item.contactId === contact.id; });
-    if (!conversation) {
-      conversation = { id: "m-" + Date.now().toString(36), contactId: contact.id, sim: "Personal", messages: [] };
-      state.demo.conversations.push(conversation);
-    }
-    return conversation;
+    return ensureConversationForContact(contact);
   }
 
   function sendSampleMessage(conversation, text) {
@@ -690,21 +1326,21 @@
   function exportCallLog() {
     const route = currentRoute();
     const calls = callLogResults(route);
-    if (!state.sampleMode || !calls.length) return;
+    if (!calls.length) return;
     const lines = [t("callLog"), t(route.data.range === "week" ? "last7Days" : route.data.range === "month" ? "last30Days" : route.data.range === "custom" ? "customRange" : "allDates"), ""];
     calls.forEach(function (call) {
       const parts = [dateText(call.date, true), personName(call) + " (" + personPhone(call) + ")", t(call.direction)];
       if (call.duration) parts.push(durationText(call.duration));
       if (call.sim) parts.push(call.sim);
       if (call.usedSpeaker) parts.push(t("speakerUsed"));
-      parts.push(t("sampleOnly"));
+      if (state.sampleMode) parts.push(t("sampleOnly"));
       lines.push(parts.join(" | "));
     });
     const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "phonebridge-sample-call-log.txt";
+    link.download = state.sampleMode ? "phonebridge-sample-call-log.txt" : "phonebridge-call-log.txt";
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -818,7 +1454,7 @@
     try {
       const pairingQr = await scanWifiQr(t("wifiScanTitle"), t("wifiScanHelp"));
       await wifiRestore;
-      if (/^spb:\/\/pair/i.test(pairingQr.trim())) throw new Error(t("wifiWrongCode"));
+      if (wifiApi.protocol.classifyPairingQr(pairingQr) !== "wifi") throw new Error(t("wifiWrongCode"));
       const pairing = await wifiTransport.verifyPairingQr(pairingQr);
       if (!window.confirm(t("wifiConfirmDevice").replace("{device}", pairing.deviceName).replace("{fingerprint}", pairing.fingerprint))) {
         wifiTransport.disconnect();
@@ -840,6 +1476,8 @@
     if (!wifiTransport || !window.confirm(t("wifiForgetConfirm"))) return;
     try {
       const result = await wifiTransport.forget();
+      state.live = createLiveState();
+      render();
       showToast(t(result.remoteRevoked ? "wifiRemoteRevoked" : "wifiLocalForgotten"));
     } catch (error) {
       showToast(t("wifiError") + (error.message ? ": " + error.message : ""));
@@ -879,10 +1517,25 @@
     else if (action === "message-contact") {
       const contact = contactFor(id);
       if (!contact) return;
-      const conversation = state.demo.conversations.find(function (item) { return item.contactId === id; });
+      const conversation = sampleData().conversations.find(function (item) {
+        return (item.contactId && String(item.contactId) === String(id)) ||
+          (phoneDigits(item.phone) && phoneDigits(item.phone) === phoneDigits(contact.phone));
+      });
       if (conversation) openThread(conversation.id); else pushRoute("compose", { contactId: id, text: "" });
     }
-    else if (action === "demo-call") showToast(t("demoCall"));
+    else if (action === "demo-call") {
+      if (state.sampleMode) {
+        showToast(t("demoCall"));
+      } else {
+        const phone = button.dataset.phone || "";
+        const name = button.dataset.name || phone;
+        const matching = sampleData().conversations.find(function (conversation) { return phoneDigits(conversation.phone) === phoneDigits(phone); });
+        sendLiveCall(phone, name, matching ? matching.simID : "");
+      }
+    }
+    else if (action === "retry-message") retryLiveMessage(id);
+    else if (action === "live-file-retry") retryLiveFile();
+    else if (action === "live-file-cancel") cancelLiveFile();
     else if (action === "use-recent") {
       const route = currentRoute();
       route.data.query = button.dataset.query || "";
@@ -940,15 +1593,26 @@
     const control = event.target;
     const change = control.dataset.change;
     if (!change) return;
+    if (change === "live-file") {
+      const file = control.files && control.files[0];
+      control.value = "";
+      if (file) chooseLiveFile(file);
+      return;
+    }
     const route = currentRoute();
     if (change === "language") state.language = control.value;
     else if (change === "theme") state.theme = control.value;
     else if (change === "rule" && state.sampleMode) {
       const contact = state.demo.contacts.find(function (item) { return item.id === control.dataset.id; });
       if (contact) contact.rule = control.value;
-    } else if (change === "sim" && state.sampleMode) {
-      const conversation = state.demo.conversations.find(function (item) { return item.id === control.dataset.id; });
-      if (conversation) conversation.sim = control.value;
+    } else if (change === "sim") {
+      if (state.sampleMode) {
+        const conversation = state.demo.conversations.find(function (item) { return item.id === control.dataset.id; });
+        if (conversation) conversation.sim = control.value;
+      } else {
+        const conversation = state.live.conversations.find(function (item) { return item.id === control.dataset.id; });
+        if (conversation) conversation.simID = control.value;
+      }
     } else if (change === "compose-contact") route.data.contactId = control.value;
     else if (change === "call-range") route.data.range = control.value;
     else if (change === "call-from") route.data.from = control.value;
@@ -967,26 +1631,34 @@
       pushRecentSearch(route.data.query);
       render();
     } else if (type === "send-message") {
-      if (!state.sampleMode) { showToast(t("sampleUnavailable")); return; }
       const text = String(route.data.draft || "").trim();
       const conversation = conversationFor(route.data.id);
       if (!text || !conversation) return;
-      sendSampleMessage(conversation, text);
-      route.data.draft = "";
-      render();
-      showToast(t("localSent"));
+      if (state.sampleMode) {
+        sendSampleMessage(conversation, text);
+        route.data.draft = "";
+        render();
+        showToast(t("localSent"));
+      } else {
+        if (!sendLiveMessage(conversation, text)) return;
+        route.data.draft = "";
+        render();
+      }
       appView.scrollTop = appView.scrollHeight;
     } else if (type === "compose-message") {
-      if (!state.sampleMode) { showToast(t("sampleUnavailable")); return; }
       const contact = contactFor(route.data.contactId);
       const text = String(route.data.text || "").trim();
       if (!contact || !text) return;
       const conversation = createOrFindConversation(contact);
-      sendSampleMessage(conversation, text);
+      if (state.sampleMode) {
+        sendSampleMessage(conversation, text);
+      } else if (!sendLiveMessage(conversation, text)) {
+        return;
+      }
       state.routes.pop();
       state.routes.push({ name: "thread", data: { id: conversation.id, draft: "" } });
       render();
-      showToast(t("localSent"));
+      if (state.sampleMode) showToast(t("localSent"));
     }
   });
 

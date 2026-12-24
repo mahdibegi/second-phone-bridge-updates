@@ -83,6 +83,110 @@
       privacyCopy: "دونوں فون مشترک Wi‑Fi پر براہِ راست جڑتے ہیں۔ مختصر مدت کی HTTPS سروس دستخط شدہ offer/answer منتقل کرتی ہے اور صرف ختم ہونے والے کمرے میں token hash محفوظ کرتی ہے؛ پیغامات، contacts یا فائلیں نہیں لے جاتی۔ P‑256 identities، باہمی تصدیق اور AES‑GCM براہِ راست data channel کی حفاظت کرتے ہیں۔ browser کی نجی keys IndexedDB میں ناقابلِ اخراج CryptoKey ہیں، iOS Keychain نہیں۔"
     }
   };
+  const liveWorkflowCopy = {
+    en: {
+      pairingUnavailable: "Pair with Android’s one-time Wi-Fi QR to sync real calls, messages, contacts and call history. Nothing is shown as live until the encrypted connection is authenticated.",
+      liveUnavailable: "Connect to Android over Wi-Fi to sync real phone data. Nothing is presented as live until the encrypted connection is authenticated.",
+      wifiStatusConnected: "Direct connection authenticated; phone data is syncing now.",
+      smsLimit: "SMS replies and live message sync use Android’s read, receive and send SMS permissions. The PWA cannot read or send iPhone SMS.",
+      callLimit: "The PWA can request an Android call and show synced Android call history. Cellular call audio, CallKit and iPhone call control are unavailable.",
+      notifyLimit: "A new SMS can appear while the page is open and connected. iOS Safari may suspend the page in the background; no persistent background socket or push notifications are provided.",
+      filesLimit: "Files up to 12 MB are sent over the encrypted Wi-Fi channel, verified with SHA-256 and saved by Android.",
+      audioLimit: "Cellular call audio and speaker routing are not available in a web page. Calls requested from the PWA stay on the Android phone.",
+      storageLimit: "Browser pairing CryptoKeys are non-extractable and kept in IndexedDB, not the iOS Keychain; browser storage can be cleared.",
+      liveStorageNote: "Synced phone data is kept in memory for this session only and is cleared on forget or page close. Sample data and preferences stay in browser storage."
+    },
+    fa: {
+      pairingUnavailable: "برای همگام‌سازی واقعی تماس‌ها، پیام‌ها، مخاطبان و سابقهٔ تماس، QR یک‌بارمصرف Wi‑Fi Android را اسکن کنید. تا وقتی اتصال رمزگذاری‌شده احراز هویت نشود، چیزی زنده نمایش داده نمی‌شود.",
+      liveUnavailable: "برای همگام‌سازی دادهٔ واقعی گوشی، از Wi‑Fi به Android وصل شوید. تا پیش از احراز هویت اتصال رمزگذاری‌شده، چیزی زنده نمایش داده نمی‌شود.",
+      wifiStatusConnected: "اتصال مستقیم احراز هویت شد؛ دادهٔ گوشی در حال همگام‌سازی است.",
+      smsLimit: "پاسخ پیامک و همگام‌سازی زندهٔ پیام‌ها با مجوزهای خواندن، دریافت و ارسال پیامک Android انجام می‌شود. PWA نمی‌تواند پیامک آیفون را بخواند یا بفرستد.",
+      callLimit: "PWA می‌تواند تماس را از Android درخواست کند و سابقهٔ تماس‌های همگام‌شده را نشان دهد. صدای تماس سلولی، CallKit و کنترل تماس آیفون در دسترس نیست.",
+      notifyLimit: "پیامک تازه فقط وقتی صفحه باز و متصل است نمایش داده می‌شود. iOS Safari ممکن است صفحه را در پس‌زمینه معلق کند؛ اتصال دائمی پس‌زمینه و اعلان push فراهم نیست.",
+      filesLimit: "فایل‌های تا ۱۲ مگابایت از کانال رمزگذاری‌شدهٔ Wi‑Fi فرستاده، با SHA‑256 بررسی و در Android ذخیره می‌شوند.",
+      audioLimit: "صدای تماس سلولی و انتخاب بلندگو در صفحهٔ وب در دسترس نیست. تماس‌های درخواستی از PWA روی گوشی Android ادامه می‌یابند.",
+      storageLimit: "کلیدهای رمزنگاری جفت‌سازی CryptoKey غیرقابل‌استخراج در IndexedDB مرورگر هستند، نه خزانهٔ Keychain آیفون؛ مرورگر می‌تواند آن‌ها را پاک کند.",
+      liveStorageNote: "دادهٔ همگام‌شدهٔ گوشی فقط در حافظهٔ همین نشست نگه داشته می‌شود و با فراموش‌کردن یا بستن صفحه پاک می‌شود. دادهٔ نمونه و ترجیحات در ذخیره‌سازی مرورگر می‌مانند."
+    },
+    ar: {
+      pairingUnavailable: "اقرن مع Android عبر رمز QR لمرة واحدة باستخدام Wi-Fi لمزامنة المكالمات والرسائل وجهات الاتصال وسجل المكالمات الحقيقي. لا يُعرض شيء كمباشر حتى تتم مصادقة الاتصال المشفر.",
+      liveUnavailable: "اتصل بـ Android عبر Wi-Fi لمزامنة بيانات الهاتف الحقيقية. لا يُعرض شيء كمباشر حتى تتم مصادقة الاتصال المشفر.",
+      wifiStatusConnected: "تم توثيق الاتصال المباشر؛ تتم مزامنة بيانات الهاتف الآن.",
+      smsLimit: "تُرسل الردود وتُزامن الرسائل الحية بأذونات قراءة واستقبال وإرسال SMS في Android. لا يستطيع التطبيق قراءة رسائل iPhone أو إرسالها.",
+      callLimit: "يمكن للتطبيق طلب مكالمة من Android وعرض سجل مكالمات Android المزامن. صوت المكالمات الخلوية وCallKit والتحكم بمكالمات iPhone غير متاحة.",
+      notifyLimit: "تظهر رسالة SMS الجديدة فقط أثناء فتح الصفحة واتصالها. قد يعلق Safari على iOS الصفحة في الخلفية؛ لا توجد سوكت خلفية دائمة أو إشعارات دفع.",
+      filesLimit: "تُرسل الملفات حتى 12 ميغابايت عبر قناة Wi-Fi المشفرة، ويتحقق Android منها بـ SHA-256 ويحفظها.",
+      audioLimit: "صوت المكالمات الخلوية وتوجيه مكبر الصوت غير متاح في صفحة ويب. تبقى المكالمات المطلوبة من التطبيق على هاتف Android.",
+      storageLimit: "مفاتيح التشفير في المتصفح CryptoKey غير قابلة للاستخراج في IndexedDB وليست خزنة iOS Keychain؛ يمكن للمتصفح مسحها.",
+      liveStorageNote: "تُحفظ بيانات الهاتف المتزامنة في الذاكرة لهذه الجلسة فقط وتُمسح عند النسيان أو إغلاق الصفحة. تبقى البيانات التجريبية والتفضيلات في تخزين المتصفح."
+    },
+    id: {
+      pairingUnavailable: "Pasangkan dengan Android melalui QR Wi‑Fi sekali pakai untuk menyinkronkan panggilan, pesan, kontak, dan riwayat panggilan nyata. Tidak ada yang ditampilkan langsung sampai koneksi terenkripsi diautentikasi.",
+      liveUnavailable: "Hubungkan ke Android lewat Wi‑Fi untuk menyinkronkan data ponsel nyata. Tidak ada yang ditampilkan langsung sampai koneksi terenkripsi diautentikasi.",
+      wifiStatusConnected: "Koneksi langsung terautentikasi; data ponsel sedang disinkronkan.",
+      smsLimit: "Balasan dan sinkronisasi pesan memakai izin baca/terima/kirim SMS Android. PWA tidak dapat membaca atau mengirim SMS iPhone.",
+      callLimit: "PWA dapat meminta panggilan Android dan menampilkan riwayat panggilan Android. Audio panggilan seluler, CallKit, dan kontrol panggilan iPhone tidak tersedia.",
+      notifyLimit: "SMS baru dapat muncul saat halaman terbuka dan terhubung. iOS Safari dapat menangguhkan halaman di latar belakang; soket latar persisten dan notifikasi push tidak disediakan.",
+      filesLimit: "File hingga 12 MB dikirim lewat kanal Wi‑Fi terenkripsi, diverifikasi dengan SHA-256, dan disimpan oleh Android.",
+      audioLimit: "Audio panggilan seluler dan perutean speaker tidak tersedia di halaman web. Panggilan yang diminta dari PWA tetap di ponsel Android.",
+      storageLimit: "Kunci enkripsi browser CryptoKey non-ekstraktabel di IndexedDB, bukan brankas iOS Keychain; penyimpanan browser dapat dihapus.",
+      liveStorageNote: "Data ponsel yang disinkronkan hanya disimpan di memori selama sesi ini dan dihapus saat lupa atau menutup halaman. Data contoh dan preferensi tetap di penyimpanan browser."
+    },
+    "zh-Hans": {
+      pairingUnavailable: "扫描 Android 的一次性 Wi‑Fi QR 以同步真实的通话、信息、联系人和通话记录。加密连接通过身份验证前，不会把任何内容显示为实时数据。",
+      liveUnavailable: "通过 Wi‑Fi 连接 Android 以同步真实手机数据。加密连接通过身份验证前，不会把任何内容显示为实时数据。",
+      wifiStatusConnected: "直连已通过身份验证，正在同步手机数据。",
+      smsLimit: "短信回复和实时消息同步使用 Android 的读取/接收/发送短信权限。PWA 无法读取或发送 iPhone 短信。",
+      callLimit: "PWA 可以请求 Android 拨打电话并显示已同步的 Android 通话记录。蜂窝通话音频、CallKit 和 iPhone 通话控制不可用。",
+      notifyLimit: "新短信只会在页面打开且已连接时显示。iOS Safari 可能在后台暂停页面；不提供持久后台套接字或推送通知。",
+      filesLimit: "不超过 12 MB 的文件通过加密 Wi‑Fi 通道发送，由 Android 用 SHA-256 校验后保存。",
+      audioLimit: "网页无法提供蜂窝通话音频和扬声器路由。从 PWA 发起的通话仍在 Android 手机上继续。",
+      storageLimit: "配对的浏览器加密密钥是 IndexedDB 中不可导出的 CryptoKey，不是 iOS Keychain；浏览器存储可能被清除。",
+      liveStorageNote: "同步的手机数据仅保留在本次会话的内存中，忘记配对或关闭页面时清除。示例数据和偏好保存在浏览器存储中。"
+    },
+    tr: {
+      pairingUnavailable: "Gerçek aramaları, mesajları, kişileri ve arama geçmişini eşitlemek için Android’in tek kullanımlık Wi‑Fi QR kodunu tarayın. Şifreli bağlantı doğrulanana kadar hiçbir şey canlı gösterilmez.",
+      liveUnavailable: "Gerçek telefon verilerini eşitlemek için Wi‑Fi üzerinden Android’e bağlanın. Şifreli bağlantı doğrulanana kadar hiçbir şey canlı gösterilmez.",
+      wifiStatusConnected: "Doğrudan bağlantı doğrulandı; telefon verileri eşitleniyor.",
+      smsLimit: "SMS yanıtları ve canlı mesaj eşitlemesi Android’in SMS okuma/alma/gönderme izinlerini kullanır. PWA iPhone SMS’lerini okuyamaz veya gönderemez.",
+      callLimit: "PWA Android’den arama isteyebilir ve eşitlenmiş Android arama geçmişini gösterebilir. Hücresel arama sesi, CallKit ve iPhone arama denetimi kullanılamaz.",
+      notifyLimit: "Yeni SMS yalnızca sayfa açık ve bağlıyken görünebilir. iOS Safari sayfayı arka planda askıya alabilir; kalıcı arka plan soketi veya push bildirimi sunulmaz.",
+      filesLimit: "12 MB’a kadar dosyalar şifreli Wi‑Fi kanalından gönderilir, SHA-256 ile doğrulanır ve Android tarafından kaydedilir.",
+      audioLimit: "Hücresel arama sesi ve hoparlör yönlendirmesi web sayfasında kullanılamaz. PWA’dan istenen aramalar Android telefonunda sürer.",
+      storageLimit: "Tarayıcı eşleştirme şifreleme anahtarları IndexedDB’de dışa aktarılamayan CryptoKey’lerdir, iOS Keychain değildir; tarayıcı depolaması silinebilir.",
+      liveStorageNote: "Eşitlenen telefon verileri yalnızca bu oturumun belleğinde tutulur; unutma veya sayfayı kapatmada silinir. Örnek veriler ve tercihler tarayıcı depolamasında kalır."
+    },
+    ur: {
+      pairingUnavailable: "اصل کالز، پیغامات، contacts اور call history ہم آہنگ کرنے کے لیے Android کا یک بار استعمال ہونے والا Wi‑Fi QR اسکین کریں۔ تصدیق شدہ خفیہ ربط سے پہلے کچھ بھی live نہیں دکھایا جاتا۔",
+      liveUnavailable: "اصل فون ڈیٹا ہم آہنگ کرنے کے لیے Wi‑Fi پر Android سے جڑیں۔ تصدیق شدہ خفیہ ربط سے پہلے کچھ بھی live نہیں دکھایا جاتا۔",
+      wifiStatusConnected: "براہِ راست ربط کی تصدیق ہو گئی؛ فون ڈیٹا ہم آہنگ کیا جا رہا ہے۔",
+      smsLimit: "SMS جوابات اور live پیغامات Android کے SMS پڑھنے/وصول/بھیجنے کی اجازتوں سے ہم آہنگ ہوتے ہیں۔ PWA iPhone کے SMS نہیں پڑھ یا بھیج سکتی۔",
+      callLimit: "PWA Android سے کال کی درخواست کر سکتی ہے اور ہم آہنگ Android کال ہسٹری دکھا سکتی ہے۔ سیلولر کال آڈیو، CallKit اور iPhone کال کنٹرول دستیاب نہیں۔",
+      notifyLimit: "نیا SMS صرف صفحہ کھلا اور منسلک ہونے پر دکھائی دے سکتا ہے۔ iOS Safari صفحے کو پس منظر میں معطل کر سکتا ہے؛ مستقل پس منظر ساکٹ یا push اطلاعات فراہم نہیں۔",
+      filesLimit: "12 MB تک فائلیں خفیہ Wi‑Fi چینل سے بھیجی جاتی ہیں، SHA‑256 سے جانچ کر Android محفوظ کرتا ہے۔",
+      audioLimit: "ویب صفحے پر سیلولر کال آڈیو اور اسپیکر روٹنگ دستیاب نہیں۔ PWA سے مانگی گئی کالیں Android فون پر جاری رہتی ہیں۔",
+      storageLimit: "براؤزر pairing CryptoKeys IndexedDB میں ناقابلِ اخراج ہیں، iOS Keychain نہیں؛ براؤزر اسٹوریج مٹ سکتی ہے۔",
+      liveStorageNote: "ہم آہنگ فون ڈیٹا صرف اسی نشست کی میموری میں رہتا ہے اور forget یا صفحہ بند ہونے پر صاف ہو جاتا ہے۔ نمونہ ڈیٹا اور ترجیحات براؤزر اسٹوریج میں رہتے ہیں۔"
+    }
+  };
+
+  const pairingQrGuidance = {
+    en: "This is not the one-time Wi-Fi QR. In the Android companion, open Secure Wi-Fi → Show one-time Wi-Fi QR, then scan that code here. The legacy Bluetooth pairing QR is not for the PWA.",
+    fa: "این QR یک‌بارمصرف Wi‑Fi نیست. در برنامهٔ Android، Secure Wi‑Fi ← Show one-time Wi-Fi QR را باز کنید و همان کد را اینجا اسکن کنید. QR قدیمی Bluetooth برای PWA نیست.",
+    ar: "هذا ليس رمز Wi-Fi لمرة واحدة. في تطبيق Android افتح Secure Wi-Fi ← Show one-time Wi-Fi QR، ثم امسح هذا الرمز هنا. رمز Bluetooth القديم ليس مخصصًا لـ PWA.",
+    id: "Ini bukan QR Wi-Fi sekali pakai. Di aplikasi Android, buka Secure Wi-Fi → Show one-time Wi-Fi QR, lalu pindai kode itu di sini. QR Bluetooth lama bukan untuk PWA.",
+    "zh-Hans": "这不是一次性 Wi-Fi QR。请在 Android 配套应用中打开 Secure Wi-Fi → Show one-time Wi-Fi QR，然后在此扫描该码。旧版 Bluetooth 配对 QR 不适用于 PWA。",
+    tr: "Bu, tek kullanımlık Wi-Fi QR kodu değil. Android uygulamasında Secure Wi-Fi → Show one-time Wi-Fi QR bölümünü açıp bu kodu burada tarayın. Eski Bluetooth eşleştirme QR’ı PWA için değildir.",
+    ur: "یہ ایک بار استعمال ہونے والا Wi‑Fi QR نہیں ہے۔ Android ساتھی ایپ میں Secure Wi‑Fi → Show one-time Wi‑Fi QR کھولیں، پھر وہ کوڈ یہاں اسکین کریں۔ پرانا Bluetooth pairing QR، PWA کے لیے نہیں ہے۔"
+  };
+  Object.keys(liveWorkflowCopy).forEach(function (language) {
+    Object.assign(copy[language], liveWorkflowCopy[language]);
+  });
+
+  Object.keys(pairingQrGuidance).forEach(function (language) {
+    copy[language].wifiWrongCode = pairingQrGuidance[language];
+  });
+
   Object.keys(signalingCopy).forEach(function (language) {
     Object.assign(copy[language], signalingCopy[language]);
     ["wifiOfferTitle", "wifiOfferHelp", "wifiOfferReady", "wifiAwaitingAnswer", "wifiScanAnswer", "wifiAnswerTitle", "wifiAnswerHelp", "wifiConsent"].forEach(function (key) { delete copy[language][key]; });

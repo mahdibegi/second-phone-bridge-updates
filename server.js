@@ -142,10 +142,85 @@ class RedisRest {
   }
 }
 
+class MemoryRedis {
+  constructor(now = () => Date.now()) {
+    this.rooms = new Map();
+    this.now = now;
+  }
+
+  prune() {
+    const current = this.now();
+    for (const [key, room] of this.rooms) {
+      if (room.expiresAt <= current) this.rooms.delete(key);
+    }
+  }
+
+  async command(...args) {
+    this.prune();
+    if (args[0] === "GET") {
+      const room = this.rooms.get(args[1]);
+      return room ? room.raw : null;
+    }
+    if (args[0] !== "EVAL") throw new Error("Unsupported in-memory signaling command");
+    const script = args[1];
+    const key = args[3];
+    const values = args.slice(4);
+    const existing = this.rooms.get(key);
+    const raw = existing ? existing.raw : null;
+
+    if (script === STORE_OFFER) {
+      if (raw) return 0;
+      this.rooms.set(key, { raw: values[0], expiresAt: this.now() + Number(values[1]) * 1000 });
+      return 1;
+    }
+    if (script === READ_OFFER) {
+      if (!raw) return "MISSING";
+      const room = JSON.parse(raw);
+      if (room.tokenHash !== values[0]) return "DENIED";
+      if (!room.offer) return "WAIT";
+      if (room.offerFetched) return "USED";
+      room.offerFetched = true;
+      existing.raw = JSON.stringify(room);
+      return room.offer;
+    }
+    if (script === STORE_ANSWER) {
+      if (!raw) return "MISSING";
+      const room = JSON.parse(raw);
+      if (room.tokenHash !== values[0]) return "DENIED";
+      if (!room.offerFetched) return "NOT_READY";
+      if (room.answer) return "USED";
+      room.answer = values[1];
+      existing.raw = JSON.stringify(room);
+      return "OK";
+    }
+    if (script === READ_ANSWER) {
+      if (!raw) return "MISSING";
+      const room = JSON.parse(raw);
+      if (room.tokenHash !== values[0]) return "DENIED";
+      if (!room.answer) return "WAIT";
+      if (room.answerFetched) return "USED";
+      room.answerFetched = true;
+      existing.raw = JSON.stringify(room);
+      return room.answer;
+    }
+    if (script === DELETE_ROOM) {
+      if (!raw) return 0;
+      const room = JSON.parse(raw);
+      if (room.tokenHash !== values[0]) return 0;
+      this.rooms.delete(key);
+      return 1;
+    }
+    throw new Error("Unexpected in-memory signaling script");
+  }
+}
+
+const memoryRedis = new MemoryRedis();
+
 function makeRedis() {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) throw fail(503, "Secure Wi-Fi signaling is not configured. Add the Redis REST URL and token in Project Details, then publish again.");
+  const url = (process.env.UPSTASH_REDIS_REST_URL || "").trim();
+  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || "").trim();
+  if (!url && !token) return memoryRedis;
+  if (!url || !token) throw fail(503, "Set both UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN, or leave both empty for single-instance signaling.");
   try { return new RedisRest(url, token); }
   catch (_) { throw fail(503, "Secure Wi-Fi signaling storage is not configured with a valid HTTPS endpoint."); }
 }
@@ -400,6 +475,7 @@ if (require.main === module) {
 module.exports = {
   API_PREFIX,
   ROOM_TTL_SECONDS,
+  MemoryRedis,
   RedisRest,
   createAppServer,
   pairingSignatureInput,

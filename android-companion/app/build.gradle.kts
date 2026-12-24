@@ -6,6 +6,11 @@ plugins {
 val signalingBaseUrl = (findProperty("spbSignalingBaseUrl") as? String ?: System.getenv("SPB_SIGNALING_BASE_URL") ?: "https://second-phone-bridge-oanz--preview.freemilk.app/api/v1")
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
+val releaseKeystore = rootProject.file("keystore/second-phone-bridge.jks")
+val releaseStorePassword = System.getenv("SPB_KEYSTORE_PASSWORD")
+val releaseKeyAlias = System.getenv("SPB_KEY_ALIAS") ?: "secondphonebridge"
+val releaseKeyPassword = System.getenv("SPB_KEY_PASSWORD") ?: releaseStorePassword
+val hasReleaseSigning = releaseKeystore.exists() && !releaseStorePassword.isNullOrBlank() && !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.secondphonebridge.companion"
@@ -32,15 +37,12 @@ android {
     }
 
     signingConfigs {
-        // A local release key so the companion can be side-loaded like any other APK. The file is
-        // generated once by scripts/make-release-keystore.sh and never committed.
-        create("release") {
-            val store = rootProject.file("keystore/second-phone-bridge.jks")
-            if (store.exists()) {
-                storeFile = store
-                storePassword = System.getenv("SPB_KEYSTORE_PASSWORD") ?: "secondphonebridge"
-                keyAlias = System.getenv("SPB_KEY_ALIAS") ?: "secondphonebridge"
-                keyPassword = System.getenv("SPB_KEY_PASSWORD") ?: "secondphonebridge"
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
@@ -48,7 +50,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            if (rootProject.file("keystore/second-phone-bridge.jks").exists()) {
+            if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }

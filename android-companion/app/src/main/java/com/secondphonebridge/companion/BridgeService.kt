@@ -251,7 +251,11 @@ class BridgePeripheral(private val service: BridgeService) {
     }
 
     fun sendIncomingSms(phone: String, text: String) {
-        sendSecure(JSONObject().put("type", "sms.received").put("phone", phone).put("text", text))
+        sendSecure(JSONObject()
+            .put("type", "sms.received")
+            .put("phone", phone)
+            .put("text", text)
+            .put("date", BridgeProtocol.dateSinceReference(System.currentTimeMillis())))
     }
 
     fun checkCallAudio(onComplete: (String) -> Unit) {
@@ -335,8 +339,9 @@ class BridgePeripheral(private val service: BridgeService) {
     }
 
     fun completeSms(phone: String, text: String, success: Boolean, error: String? = null, messageID: String? = null) {
+        val date = BridgeProtocol.dateSinceReference(System.currentTimeMillis())
         if (success) {
-            val packet = JSONObject().put("type", "sms.sent").put("phone", phone).put("text", text)
+            val packet = JSONObject().put("type", "sms.sent").put("phone", phone).put("text", text).put("date", date)
             if (!messageID.isNullOrBlank()) packet.put("messageID", messageID)
             sendSecure(packet)
         } else {
@@ -387,14 +392,19 @@ class BridgePeripheral(private val service: BridgeService) {
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 connectedDevice = device
                 sessionKey = null
+                incomingFiles.clear()
                 writeBuffer.clear()
                 notificationQueue.clear()
+                notificationPending = false
                 service.updateStatus("iPhone connected — securing the link")
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 if (connectedDevice?.address == device.address) {
                     connectedDevice = null
                     sessionKey = null
+                    incomingFiles.clear()
                     writeBuffer.clear()
+                    notificationQueue.clear()
+                    notificationPending = false
                     service.updateStatus("iPhone disconnected — advertising for reconnection")
                 }
             }
@@ -511,12 +521,27 @@ class BridgePeripheral(private val service: BridgeService) {
 
     private fun startIncomingFile(packet: JSONObject) {
         val id = packet.optString("fileID")
-        if (id.isBlank()) return
-        val receiver = FileReceiver()
-        receiver.name = packet.optString("fileName").takeIf { it.isNotBlank() } ?: "file"
-        receiver.mime = packet.optString("fileMime")
-        receiver.size = packet.optInt("fileSize", 0)
-        receiver.chunkCount = packet.optInt("fileChunkCount", 0)
+        if (!id.matches(Regex("[A-Za-z0-9-]{1,64}"))) {
+            reportFileError(id, "Invalid file transfer ID")
+            return
+        }
+        if (incomingFiles.size >= 1 && id !in incomingFiles) {
+            reportFileError(id, "Another file transfer is already in progress")
+            return
+        }
+        val receiver = try {
+            IncomingFileTransfer.create(
+                packet.optString("fileName"),
+                packet.optString("fileMime"),
+                packet.optInt("fileSize", 0),
+                packet.optInt("fileChunkCount", 0),
+                packet.optString("fileHash")
+            )
+        } catch (error: Exception) {
+            incomingFiles.remove(id)
+            reportFileError(id, error.localizedMessage ?: "Invalid file transfer metadata")
+            return
+        }
         incomingFiles[id] = receiver
         service.updateStatus("Receiving ${receiver.name}…")
     }
@@ -525,68 +550,47 @@ class BridgePeripheral(private val service: BridgeService) {
         val id = packet.optString("fileID")
         val index = packet.optInt("fileIndex", -1)
         val chunkBase64 = packet.optString("fileChunk")
-        if (id.isBlank() || index < 0 || chunkBase64.isBlank()) return
-        val bytes = try { Base64.decode(chunkBase64, Base64.NO_WRAP) } catch (_: Exception) { null }
-        if (bytes == null) {
-            sendSecure(JSONObject().put("type", "file.error").put("fileID", id).put("detail", "Corrupted chunk"))
-            incomingFiles.remove(id)
+        if (id.isBlank() || index < 0 || chunkBase64.isBlank()) {
+            if (id.isNotBlank()) {
+                incomingFiles.remove(id)
+                reportFileError(id, "Invalid file chunk metadata")
+            }
             return
         }
         val receiver = incomingFiles[id] ?: run {
-            sendSecure(JSONObject().put("type", "file.error").put("fileID", id).put("detail", "Transfer was not started"))
+            reportFileError(id, "Transfer was not started")
             return
         }
-        if (!receiver.append(index, bytes)) {
-            sendSecure(JSONObject().put("type", "file.error").put("fileID", id).put("detail", "File too large"))
+        val bytes = try { Base64.decode(chunkBase64, Base64.NO_WRAP) } catch (_: Exception) { null }
+        if (bytes == null || !receiver.append(index, bytes)) {
             incomingFiles.remove(id)
+            reportFileError(id, "Corrupted, duplicate, out-of-order, or incorrectly sized file chunk")
             return
         }
         sendSecure(JSONObject().put("type", "file.ack").put("fileID", id).put("fileIndex", index))
         if (receiver.isComplete()) {
-            val saved = receiver.save(context)
-            incomingFiles.remove(id)
-            sendSecure(JSONObject().put("type", "file.received").put("fileID", id).put("fileName", saved))
-            service.updateStatus("File saved: $saved")
+            try {
+                val directory = context.getExternalFilesDir("Received") ?: context.filesDir
+                val saved = receiver.save(directory)
+                incomingFiles.remove(id)
+                sendSecure(JSONObject().put("type", "file.received").put("fileID", id).put("fileName", saved))
+                service.updateStatus("File saved: $saved")
+            } catch (error: Exception) {
+                incomingFiles.remove(id)
+                reportFileError(id, error.localizedMessage ?: "Could not safely save the received file")
+            }
         }
+    }
+
+    private fun reportFileError(id: String, detail: String) {
+        sendSecure(JSONObject().put("type", "file.error").put("fileID", id).put("detail", detail))
     }
 
     private fun cancelIncomingFile(id: String) {
         incomingFiles.remove(id)
     }
 
-    private val incomingFiles = mutableMapOf<String, FileReceiver>()
-
-    private class FileReceiver {
-        var name: String? = null
-        var mime: String? = null
-        var size: Int = 0
-        var chunkCount: Int = 0
-        private val chunks = mutableMapOf<Int, ByteArray>()
-        private var total = 0
-
-        fun append(index: Int, data: ByteArray): Boolean {
-            if (chunks.containsKey(index)) return true
-            total += data.size
-            if (total > 12 * 1024 * 1024) return false
-            chunks[index] = data
-            return true
-        }
-
-        fun isComplete(): Boolean = chunkCount > 0 && chunks.size == chunkCount
-
-        fun save(context: Context): String {
-            val dir = context.getExternalFilesDir("Received") ?: context.filesDir
-            if (!dir.exists()) dir.mkdirs()
-            val safeName = (name ?: "file").replace(Regex("[\\\\/:*?\"<>|]"), "_")
-            val file = java.io.File(dir, safeName)
-            java.io.FileOutputStream(file).use { out ->
-                for (i in 0 until chunkCount) {
-                    out.write(chunks[i] ?: ByteArray(0))
-                }
-            }
-            return file.name
-        }
-    }
+    private val incomingFiles = mutableMapOf<String, IncomingFileTransfer>()
 
     /// Sends each contact's photo right after the sync result, one small packet per contact.
     private fun sendContactPhotos(sync: JSONObject) {
@@ -616,10 +620,6 @@ class BridgePeripheral(private val service: BridgeService) {
         }
         if (phone.isBlank() || text.isBlank()) {
             fail("Message text or recipient is missing")
-            return
-        }
-        if (android.provider.Telephony.Sms.getDefaultSmsPackage(context) != context.packageName) {
-            fail("Set Second Phone Bridge as the default SMS app on Android to send and sync SMS")
             return
         }
         if (context.checkSelfPermission(android.Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
@@ -677,8 +677,12 @@ class BridgePeripheral(private val service: BridgeService) {
                     } catch (_: SecurityException) {
                         candidate.id == simId
                     }
+                } ?: run {
+                    sendSecure(JSONObject().put("type", "error")
+                        .put("detail", "Android could not select that SIM for the call. Choose the default SIM or dial from Android."))
+                    return
                 }
-                if (handle != null) extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+                extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
             }
             telecom.placeCall(Uri.parse("tel:${Uri.encode(phone)}"), extras)
             activeCallNumber = phone

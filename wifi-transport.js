@@ -6,6 +6,8 @@
   const MAX_QR_TEXT = 2900;
   const MAX_FILE_BYTES = 32 * 1024 * 1024;
   const FILE_CHUNK_BYTES = 16 * 1024;
+  const APP_FRAGMENT_BYTES = 12_000;
+  const MAX_APP_MESSAGE_BYTES = 4 * 1024 * 1024;
   const STORE_NAME = "phonebridge-wifi-v1";
   const APP_PROTOCOL = "PhoneBridge.WebRTC.v1";
   const utf8 = (value) => new TextEncoder().encode(value);
@@ -147,9 +149,24 @@
     return different === 0;
   }
 
+  function classifyPairingQr(text) {
+    const candidate = String(text || "").trim();
+    if (/^spb:\/\/pair(?:[/?#]|$)/i.test(candidate)) return "legacy-bluetooth";
+    let value;
+    try { value = JSON.parse(candidate); } catch (_) { return "invalid"; }
+    if (value && typeof value === "object" && typeof value.pairingID === "string" && Number(value.version) === 2) return "legacy-bluetooth";
+    if (value && typeof value === "object" && value.v === VERSION && value.kind === "spb-wifi-pair" &&
+        typeof value.pairingId === "string" && /^[a-f0-9]{16}$/i.test(value.pairingId) &&
+        typeof value.deviceName === "string" && value.deviceName.length > 0 &&
+        typeof value.androidKey === "string" && typeof value.token === "string" &&
+        typeof value.signalUrl === "string" && typeof value.signature === "string" && Number.isSafeInteger(value.expiresAt)) return "wifi";
+    return "invalid";
+  }
+
   class WifiTransport {
-    constructor(onChange) {
+    constructor(onChange, onMessage) {
       this.onChange = onChange || function () {};
+      this.onMessage = onMessage || function () {};
       this.phase = "disconnected";
       this.detail = "";
       this.identity = null;
@@ -169,6 +186,7 @@
       this.sendQueue = Promise.resolve();
       this.receiveQueue = Promise.resolve();
       this.fileTransfer = null;
+      this.fragments = new Map();
     }
 
     snapshot() {
@@ -240,6 +258,7 @@
 
     async verifyPairingQr(pairingQr) {
       this.assertPlatform();
+      if (classifyPairingQr(pairingQr) !== "wifi") throw new Error("The scanned QR is not a PhoneBridge Wi-Fi pairing code");
       let android;
       try { android = JSON.parse(pairingQr); } catch (_) { throw new Error("The scanned QR is not a PhoneBridge Wi-Fi pairing code"); }
       if (!android || android.v !== VERSION || android.kind !== "spb-wifi-pair" || typeof android.pairingId !== "string" ||
@@ -463,9 +482,14 @@
         const message = JSON.parse(new TextDecoder().decode(plain));
         if (message.v !== VERSION) throw new Error("Unsupported encrypted protocol message");
         if (message.type === "heartbeat") this.sendSecure({ v: VERSION, type: "heartbeat.ack", nonce: message.nonce }).catch((error) => this.fail(error.message));
+        else if (message.type === "heartbeat.ack") return;
         else if (message.type === "pair.revoke.ack") {
           if (this.revokeWaiter) this.revokeWaiter(true);
           this.revokeWaiter = null;
+        } else if (message.type === "bridge.fragment") {
+          this.handleAppFragment(message);
+        } else {
+          try { this.onMessage(message); } catch (_) { /* UI errors must not break the authenticated transport. */ }
         }
       } catch (error) {
         this.fail(error.message || "Could not authenticate the Wi-Fi peer");
@@ -522,6 +546,77 @@
       const queued = this.sendQueue.then(operation, operation);
       this.sendQueue = queued.then(() => undefined, () => undefined);
       return queued;
+    }
+
+    async sendAppMessage(message) {
+      if (!this.session || !this.session.authenticated || !this.channel || this.channel.readyState !== "open") {
+        throw new Error("The secure Wi-Fi connection is not open");
+      }
+      const bytes = utf8(JSON.stringify(message));
+      if (bytes.byteLength > MAX_APP_MESSAGE_BYTES) throw new Error("The Android request is too large");
+      if (bytes.byteLength <= APP_FRAGMENT_BYTES) {
+        if (!await this.sendSecure(message)) throw new Error("The secure Wi-Fi connection closed during the request");
+        return true;
+      }
+      const count = Math.ceil(bytes.byteLength / APP_FRAGMENT_BYTES);
+      if (count > 4096) throw new Error("The Android request needs too many chunks");
+      const id = base64url(randomBytes(12));
+      for (let index = 0; index < count; index += 1) {
+        const start = index * APP_FRAGMENT_BYTES;
+        const end = Math.min(bytes.byteLength, start + APP_FRAGMENT_BYTES);
+        const sent = await this.sendSecure({
+          v: VERSION,
+          type: "bridge.fragment",
+          id: id,
+          index: index,
+          count: count,
+          data: base64url(bytes.subarray(start, end))
+        });
+        if (!sent) throw new Error("The secure Wi-Fi connection closed during the request");
+      }
+      return true;
+    }
+
+    handleAppFragment(packet) {
+      const id = String(packet.id || "");
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw new Error("Invalid encrypted message fragment id");
+      const count = packet.count;
+      const index = packet.index;
+      if (!Number.isInteger(count) || count < 1 || count > 4096 || !Number.isInteger(index) || index < 0 || index >= count) {
+        throw new Error("Invalid encrypted message fragment range");
+      }
+      const part = fromBase64url(packet.data);
+      if (part.byteLength > APP_FRAGMENT_BYTES) throw new Error("Encrypted message fragment is too large");
+      let entry = this.fragments.get(id);
+      if (!entry) {
+        if (this.fragments.size >= 16) throw new Error("Too many incomplete encrypted messages");
+        entry = { count: count, parts: new Array(count), received: 0 };
+        this.fragments.set(id, entry);
+      }
+      if (entry.count !== count || entry.parts[index] !== undefined) {
+        throw new Error("Replayed or mismatched encrypted message fragment");
+      }
+      entry.parts[index] = part;
+      entry.received += 1;
+      if (entry.received !== count) return;
+      this.fragments.delete(id);
+      let length = 0;
+      for (const item of entry.parts) {
+        if (!item) throw new Error("Missing encrypted message fragment");
+        length += item.byteLength;
+      }
+      if (length > MAX_APP_MESSAGE_BYTES) throw new Error("Encrypted Android message is too large");
+      const combined = new Uint8Array(length);
+      let offset = 0;
+      for (const item of entry.parts) {
+        combined.set(item, offset);
+        offset += item.byteLength;
+      }
+      let message;
+      try { message = JSON.parse(new TextDecoder().decode(combined)); }
+      catch (_) { throw new Error("The Android companion sent an invalid encrypted message"); }
+      if (!message || message.v !== VERSION) throw new Error("Unsupported encrypted Android message");
+      try { this.onMessage(message); } catch (_) { /* UI errors must not break the authenticated transport. */ }
     }
 
     startHeartbeatMonitor() {
@@ -596,6 +691,7 @@
       this.session = null;
       this.androidQr = null;
       this.pairingToken = null;
+      this.fragments.clear();
     }
 
     fail(message) {
@@ -642,6 +738,7 @@
       fromBase64url: fromBase64url,
       decodeSignal: decodeSignal,
       encodeSignal: encodeSignal,
+      classifyPairingQr: classifyPairingQr,
       makeSignatureBytes: makeSignatureBytes,
       equalBytes: equalBytes
     }

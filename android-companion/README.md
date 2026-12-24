@@ -1,17 +1,19 @@
 # Android companion (the phone in your bag)
 
 This Android companion supports the existing Bluetooth workflow with the native iPhone app and the
-new QR-signaled, direct Wi-Fi pairing flow with the iPhone PWA. The current Wi-Fi milestone establishes
-an authenticated encrypted link only; it does not yet sync contacts, SMS, calls or files over Wi-Fi.
-The existing Bluetooth workflows remain available for supported native-app features.
+QR-signaled, direct Wi-Fi pairing flow with the iPhone PWA. After the Wi-Fi link authenticates, the
+same encrypted WebRTC channel can sync real contacts, SMS, call history, SIM and battery data, send
+SMS replies, request Android calls, and receive files. Cellular call audio is not relayed over
+Wi-Fi; calls requested from the PWA remain on the Android phone. The Bluetooth workflows remain
+available for supported native-app features.
 
 ## What it needs
 
 - Android 10 (API 29) or newer. Wi-Fi pairing needs both phones on the same reachable Wi-Fi network and Android internet access for HTTPS signaling. The iPhone scans the Android QR once; Android does not need camera permission. Bluetooth LE is optional and used only for the legacy native-iPhone workflow.
-- The Android home screen puts secure Wi-Fi pairing first and keeps the legacy Bluetooth connection controls available below it. Settings explains permissions, SMS default-app setup, Bluetooth identity reset, and locally received files.
-- Wi-Fi pairing uses the iPhone camera for one signed Android QR scan, then exchanges signed WebRTC offer/answer data automatically through a same-origin HTTPS signaling service. A short-lived Redis room holds signaling only; the WebRTC data channel is direct and end-to-end encrypted, with no STUN, TURN or payload relay. Bluetooth, contacts, call log, and phone-state permissions remain for their existing companion features. Phone-call control and microphone access are separate optional grants; notification permission is optional.
+- The Android home screen puts secure Wi-Fi pairing first and keeps the legacy Bluetooth connection controls available below it. Settings explains permissions, direct SMS grants, Bluetooth identity reset, and locally received files.
+- Wi-Fi pairing uses the iPhone camera for one signed Android QR scan, then exchanges signed WebRTC offer/answer data automatically through a same-origin HTTPS signaling service. A short-lived Redis room holds signaling when configured; the WebRTC data channel is direct and end-to-end encrypted, with no STUN, TURN or payload relay. Bluetooth, contacts, call log, and phone-state permissions remain for their existing companion features. SMS read/receive/send permissions are requested for SMS sync and replies; phone-call control and microphone access are separate optional grants; notification permission is optional.
 - The app supports English and Persian, follows the system light/dark setting, and mirrors its layout for Persian RTL.
-- To sync and send SMS it must be the default SMS app, which Settings offers to set up.
+- SMS sync and sending use Android's read, receive and send SMS permissions. The companion does not need to be your default SMS app.
 
 ## Pair with the iPhone PWA over Wi-Fi
 
@@ -20,28 +22,32 @@ The existing Bluetooth workflows remain available for supported native-app featu
 3. On the iPhone, verify the Android name and key fingerprint, then approve. Android automatically receives the signed offer and publishes its signed answer through HTTPS; neither phone scans a second QR.
 4. Keep the PWA open while the direct WebRTC connection authenticates. Both phones report connected only after the mutual authentication proof succeeds.
 
-The HTTPS service carries only signed WebRTC signaling; Redis removes the short-lived room automatically. Phone data and future content transfers are not sent through the signaling service. This pairing milestone establishes the link only; PWA data sync is not enabled, and the Bluetooth workflows are unchanged.
+The HTTPS service carries only signed WebRTC signaling; its room expires and is deleted after use. Phone data and file bytes are not sent through the signaling service; they travel over the direct encrypted WebRTC channel. Reconnect requires a fresh one-time QR because PWA sessions are not resumed in iOS Safari, and incoming SMS appears only while the PWA is open and connected.
 
 ### Signaling service setup
 
-The server must have an Upstash Redis database configured before pairing. Create one at <https://console.upstash.com/redis>, then enter its HTTPS REST URL and Standard REST token as `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in FreeMilk Project Details, and publish again. The Android release currently defaults to the PhoneBridge preview URL; for another PWA deployment, build with `-PspbSignalingBaseUrl=https://your-host.example/api/v1` or set `SPB_SIGNALING_BASE_URL`.
+For multi-instance deployments, configure Upstash Redis. Create one at <https://console.upstash.com/redis>, then enter its HTTPS REST URL and Standard REST token as `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in FreeMilk Project Details, and publish again. When both variables are absent, the server uses private in-memory rooms with the same short TTL, which is adequate for a small single-instance preview but not shared across server instances. The Android release currently defaults to the PhoneBridge preview URL; for another PWA deployment, build with `-PspbSignalingBaseUrl=https://your-host.example/api/v1` or set `SPB_SIGNALING_BASE_URL`.
 
 ## Build the APK
 
-The Gradle wrapper, the Kotlin sources and a signing script are all here, so the APK is built
-without Android Studio:
+The Gradle wrapper and Kotlin sources are included. Release outputs are unsigned unless a private
+keystore and its passwords are supplied through environment variables; no signing password is
+stored in source. For a local signing key, set `SPB_KEYSTORE_PASSWORD` before running the script,
+then use the same password for the build (or provide `SPB_KEY_PASSWORD` separately):
 
 ```bash
 cd android-companion
-./scripts/make-release-keystore.sh   # once: creates keystore/second-phone-bridge.jks, never committed
-./gradlew :app:assembleRelease       # writes app/build/outputs/apk/release/app-release.apk
+SPB_KEYSTORE_PASSWORD="$YOUR_SECRET" ./scripts/make-release-keystore.sh
+SPB_KEYSTORE_PASSWORD="$YOUR_SECRET" ./gradlew :app:assembleRelease
 ```
 
-`./gradlew :app:assembleDebug` writes a debug APK instead. Either APK installs with
-`adb install` or by opening the file on the phone.
+For a signed GitHub Actions artifact, configure `SPB_KEYSTORE_BASE64`, `SPB_KEYSTORE_PASSWORD`,
+`SPB_KEY_PASSWORD` and optionally `SPB_KEY_ALIAS` as repository secrets. The workflow never caches
+a generated signing key. Without those secrets it still builds and uploads unsigned release outputs
+and the debug APK. `./gradlew :app:assembleDebug` writes a debug APK that can be installed directly.
 
-Pushing a change under `android-companion/` makes GitHub Actions build both APKs and attach them to
-the run, so the file can be downloaded from GitHub without a Mac.
+Pushing a change under `android-companion/` makes GitHub Actions run tests and build APK/AAB outputs;
+the artifacts can be downloaded from the run without a Mac.
 
 ## Call audio
 

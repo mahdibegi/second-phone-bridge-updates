@@ -1,8 +1,14 @@
 package com.secondphonebridge.companion
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.telecom.TelecomManager
+import android.telephony.SmsManager
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -187,6 +193,12 @@ internal class WifiPeerEndpoint(
     private companion object {
         /// PeerConnectionFactory.initialize() may only run once per process.
         @Volatile private var globalsReady = false
+        const val APP_FRAGMENT_BYTES = 12_000
+        const val MAX_APP_MESSAGE_BYTES = 4 * 1024 * 1024
+        val APP_MESSAGE_TYPES = setOf(
+            "sync.request", "sms.send", "call.request", "call.answer", "call.end",
+            "file.start", "file.chunk", "file.cancel"
+        )
     }
 
     private data class PairingToken(val value: String, val expiresAt: Long, val signalUrl: String)
@@ -201,11 +213,16 @@ internal class WifiPeerEndpoint(
         val rootKey: ByteArray
     )
     private data class DirectionKeys(val clientToAndroid: ByteArray, val androidToClient: ByteArray)
+    private data class FragmentBuffer(val count: Int, val parts: Array<ByteArray?>, var received: Int = 0)
 
     private val context: Context = service.applicationContext
     private val preferences = context.getSharedPreferences("bridge.wifi", Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
     private val signalingExecutor = Executors.newSingleThreadExecutor()
+    private val appExecutor = Executors.newSingleThreadExecutor()
+    private val fragmentLock = Any()
+    private val fragments = mutableMapOf<String, FragmentBuffer>()
+    private val incomingFiles = mutableMapOf<String, IncomingFileTransfer>()
     private var factory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
     private var dataChannel: DataChannel? = null
@@ -446,6 +463,7 @@ internal class WifiPeerEndpoint(
         pendingPairing = null
         closePeer(clearStatus = false)
         signalingExecutor.shutdownNow()
+        appExecutor.shutdownNow()
         factory?.dispose()
         factory = null
     }
@@ -610,6 +628,8 @@ internal class WifiPeerEndpoint(
                     service.updateWifiStatus("iPhone pairing revoked", false)
                 }, 300)
             }
+            "bridge.fragment" -> handleAppFragment(message)
+            else -> dispatchAppMessage(message)
         }
     }
 
@@ -684,6 +704,311 @@ internal class WifiPeerEndpoint(
         activePairing()?.let(::deleteRoom)
         service.updateWifiStatus("Secure Wi-Fi connection authenticated", true)
         startHeartbeat()
+    }
+
+    fun sendIncomingSms(phone: String, text: String) {
+        if (!authenticated) return
+        val packet = versioned(JSONObject()
+            .put("type", "sms.received")
+            .put("phone", phone)
+            .put("text", text)
+            .put("date", BridgeProtocol.dateSinceReference(System.currentTimeMillis())))
+        try { appExecutor.execute { sendAppMessage(packet) } } catch (_: Exception) { }
+    }
+
+    fun completeSms(phone: String, text: String, success: Boolean, error: String?, messageID: String?) {
+        if (!authenticated) return
+        val packet = versioned(JSONObject())
+        if (success) {
+            packet.put("type", "sms.sent")
+                .put("phone", phone)
+                .put("text", text)
+                .put("date", BridgeProtocol.dateSinceReference(System.currentTimeMillis()))
+        } else {
+            packet.put("type", "error").put("detail", error ?: "SMS sending failed")
+        }
+        if (!messageID.isNullOrBlank()) packet.put("messageID", messageID)
+        try { appExecutor.execute { sendAppMessage(packet) } } catch (_: Exception) { }
+    }
+
+    private fun versioned(packet: JSONObject): JSONObject = packet.put("v", WifiPairingProtocol.VERSION)
+
+    private fun dispatchAppMessage(message: JSONObject) {
+        if (message.optInt("v") != WifiPairingProtocol.VERSION) return
+        if (message.optString("type") !in APP_MESSAGE_TYPES) return
+        try {
+            appExecutor.execute {
+                try {
+                    handleAppMessage(message)
+                } catch (error: Exception) {
+                    val response = versioned(JSONObject()
+                        .put("type", "error")
+                        .put("detail", error.localizedMessage ?: "The Android companion could not complete the Wi-Fi request"))
+                    val messageID = message.optString("messageID")
+                    if (messageID.isNotBlank()) response.put("messageID", messageID)
+                    sendAppMessage(response)
+                }
+            }
+        } catch (_: Exception) { }
+    }
+
+    private fun handleAppFragment(message: JSONObject) {
+        val id = message.optString("id")
+        require(id.matches(Regex("[A-Za-z0-9_-]{8,64}"))) { "Invalid Wi-Fi message fragment id" }
+        val count = message.optInt("count", -1)
+        val index = message.optInt("index", -1)
+        require(count in 1..4096 && index in 0 until count) { "Invalid Wi-Fi message fragment range" }
+        val part = WifiPairingProtocol.decode(message.getString("data"))
+        require(part.size <= APP_FRAGMENT_BYTES) { "Wi-Fi message fragment is too large" }
+        var complete: JSONObject? = null
+        synchronized(fragmentLock) {
+            require(fragments.size < 16 || fragments.containsKey(id)) { "Too many incomplete Wi-Fi messages" }
+            val buffer = fragments[id] ?: FragmentBuffer(count, arrayOfNulls(count)).also { fragments[id] = it }
+            require(buffer.count == count && buffer.parts[index] == null) { "Replayed or mismatched Wi-Fi message fragment" }
+            buffer.parts[index] = part
+            buffer.received += 1
+            if (buffer.received == count) {
+                fragments.remove(id)
+                val total = buffer.parts.sumOf { it?.size ?: 0 }
+                require(total <= MAX_APP_MESSAGE_BYTES) { "Wi-Fi message is too large" }
+                val raw = ByteArray(total)
+                var offset = 0
+                for (chunk in buffer.parts) {
+                    val bytes = chunk ?: throw IllegalArgumentException("Missing Wi-Fi message fragment")
+                    bytes.copyInto(raw, offset)
+                    offset += bytes.size
+                }
+                val decoded = JSONObject(String(raw, Charsets.UTF_8))
+                require(decoded.optInt("v") == WifiPairingProtocol.VERSION) { "Unsupported Wi-Fi app message version" }
+                complete = decoded
+            }
+        }
+        complete?.let(::dispatchAppMessage)
+    }
+
+    private fun handleAppMessage(message: JSONObject) {
+        when (message.optString("type")) {
+            "sync.request" -> sendAppMessage(versioned(BridgeProtocol.syncPacket(context)))
+            "sms.send" -> sendSmsFromPwa(message)
+            "call.request" -> placeCallFromPwa(message)
+            "call.answer" -> answerCallFromPwa()
+            "call.end" -> endCallFromPwa()
+            "file.start" -> startIncomingWifiFile(message)
+            "file.chunk" -> handleIncomingWifiFileChunk(message)
+            "file.cancel" -> incomingFiles.remove(message.optString("fileID"))
+        }
+    }
+
+    private fun sendAppMessage(message: JSONObject) {
+        if (!authenticated || dataChannel?.state() != DataChannel.State.OPEN) return
+        val raw = message.toString().toByteArray(Charsets.UTF_8)
+        if (raw.size <= APP_FRAGMENT_BYTES) {
+            sendSecure(message)
+            return
+        }
+        val count = (raw.size + APP_FRAGMENT_BYTES - 1) / APP_FRAGMENT_BYTES
+        require(count <= 4096) { "Wi-Fi message is too large" }
+        val id = WifiPairingProtocol.encode(WifiPairingProtocol.randomBytes(12))
+        for (index in 0 until count) {
+            val start = index * APP_FRAGMENT_BYTES
+            val end = minOf(raw.size, start + APP_FRAGMENT_BYTES)
+            sendSecure(versioned(JSONObject()
+                .put("type", "bridge.fragment")
+                .put("id", id)
+                .put("index", index)
+                .put("count", count)
+                .put("data", WifiPairingProtocol.encode(raw.copyOfRange(start, end)))))
+        }
+    }
+
+    private fun sendSmsFromPwa(packet: JSONObject) {
+        val phone = packet.optString("phone").trim()
+        val text = packet.optString("text")
+        val messageID = packet.optString("messageID")
+        fun fail(detail: String) {
+            val response = versioned(JSONObject().put("type", "error").put("detail", detail))
+            if (messageID.isNotBlank()) response.put("messageID", messageID)
+            sendAppMessage(response)
+        }
+        if (phone.isBlank() || text.isBlank()) {
+            fail("Message text or recipient is missing")
+            return
+        }
+        if (context.checkSelfPermission(android.Manifest.permission.SEND_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            fail("SMS permission is not granted on Android")
+            return
+        }
+        try {
+            val simId = packet.optString("simID")
+            val manager = if (Build.VERSION.SDK_INT >= 31) {
+                val defaultManager = context.getSystemService(SmsManager::class.java)
+                if (simId.isNotBlank()) defaultManager.createForSubscriptionId(simId.toInt()) else defaultManager
+            } else {
+                @Suppress("DEPRECATION")
+                val defaultManager = SmsManager.getDefault()
+                if (simId.isNotBlank()) {
+                    @Suppress("DEPRECATION")
+                    SmsManager.getSmsManagerForSubscriptionId(simId.toInt())
+                } else defaultManager
+            }
+            val callbackIntent = Intent(context, SmsSentReceiver::class.java)
+                .setAction(SmsSentReceiver.ACTION_SENT)
+                .putExtra("phone", phone)
+                .putExtra("text", text)
+            if (messageID.isNotBlank()) callbackIntent.putExtra("messageID", messageID)
+            val callback = PendingIntent.getBroadcast(
+                context,
+                (System.nanoTime() and 0x7fffffff).toInt(),
+                callbackIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            manager.sendTextMessage(phone, null, text, callback, null)
+        } catch (error: Exception) {
+            fail(error.localizedMessage ?: "Could not send SMS")
+        }
+    }
+
+    private fun placeCallFromPwa(packet: JSONObject) {
+        val phone = packet.optString("phone").trim()
+        val simId = packet.optString("simID")
+        fun fail(detail: String) {
+            sendAppMessage(versioned(JSONObject().put("type", "error").put("detail", detail)))
+        }
+        if (phone.isBlank()) {
+            fail("Call recipient is missing")
+            return
+        }
+        if (context.checkSelfPermission(android.Manifest.permission.CALL_PHONE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            fail("Call permission is not granted on Android")
+            return
+        }
+        try {
+            val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+            val extras = Bundle()
+            if (simId.isNotBlank()) {
+                val handle = telecom.callCapablePhoneAccounts.firstOrNull { candidate ->
+                    try {
+                        val account = telecom.getPhoneAccount(candidate)
+                        candidate.id == simId || account?.accountHandle?.id == simId
+                    } catch (_: SecurityException) {
+                        candidate.id == simId
+                    }
+                } ?: run {
+                    fail("Android could not select that SIM for the call. Choose the default SIM or dial from Android.")
+                    return
+                }
+                extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+            }
+            telecom.placeCall(android.net.Uri.parse("tel:${android.net.Uri.encode(phone)}"), extras)
+            sendAppMessage(versioned(JSONObject()
+                .put("type", "call.started")
+                .put("phone", phone)
+                .put("contactName", packet.optString("contactName", phone))
+                .put("simID", simId)
+                .put("date", BridgeProtocol.dateSinceReference(System.currentTimeMillis()))
+                .put("detail", "Call started on the Android phone; cellular call audio stays on Android in the PWA workflow")))
+        } catch (error: Exception) {
+            fail(error.localizedMessage ?: "Could not place call")
+        }
+    }
+
+    private fun answerCallFromPwa() {
+        if (context.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            sendAppMessage(versioned(JSONObject().put("type", "error").put("detail", "Answering a call needs the phone-call permission on Android")))
+            return
+        }
+        try {
+            val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+            @Suppress("DEPRECATION")
+            telecom.acceptRingingCall()
+            sendAppMessage(versioned(JSONObject().put("type", "call.state").put("detail", "active")))
+        } catch (error: Exception) {
+            sendAppMessage(versioned(JSONObject().put("type", "error").put("detail", error.localizedMessage ?: "Could not answer the call")))
+        }
+    }
+
+    private fun endCallFromPwa() {
+        if (context.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            sendAppMessage(versioned(JSONObject().put("type", "error").put("detail", "Ending a call needs the phone-call permission on Android")))
+            return
+        }
+        try {
+            val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+            @Suppress("DEPRECATION")
+            telecom.endCall()
+            sendAppMessage(versioned(JSONObject().put("type", "call.state").put("detail", "idle")))
+        } catch (error: Exception) {
+            sendAppMessage(versioned(JSONObject().put("type", "error").put("detail", error.localizedMessage ?: "Could not end the call")))
+        }
+    }
+
+    private fun startIncomingWifiFile(packet: JSONObject) {
+        val id = packet.optString("fileID")
+        if (!id.matches(Regex("[A-Za-z0-9-]{1,64}"))) {
+            sendWifiFileError(id, "Invalid file transfer ID")
+            return
+        }
+        if (incomingFiles.size >= 1 && id !in incomingFiles) {
+            sendWifiFileError(id, "Another file transfer is already in progress")
+            return
+        }
+        val receiver = try {
+            IncomingFileTransfer.create(
+                packet.optString("fileName"),
+                packet.optString("fileMime"),
+                packet.optInt("fileSize", 0),
+                packet.optInt("fileChunkCount", 0),
+                packet.optString("fileHash")
+            )
+        } catch (error: Exception) {
+            incomingFiles.remove(id)
+            sendWifiFileError(id, error.localizedMessage ?: "Invalid file transfer metadata")
+            return
+        }
+        incomingFiles[id] = receiver
+        service.updateStatus("Receiving ${receiver.name} over Wi-Fi…")
+    }
+
+    private fun handleIncomingWifiFileChunk(packet: JSONObject) {
+        val id = packet.optString("fileID")
+        val index = packet.optInt("fileIndex", -1)
+        val chunkBase64 = packet.optString("fileChunk")
+        if (id.isBlank() || index < 0 || chunkBase64.isBlank()) {
+            if (id.isNotBlank()) {
+                incomingFiles.remove(id)
+                sendWifiFileError(id, "Invalid file chunk metadata")
+            }
+            return
+        }
+        val receiver = incomingFiles[id] ?: run {
+            sendWifiFileError(id, "Transfer was not started")
+            return
+        }
+        val bytes = try { Base64.decode(chunkBase64, Base64.DEFAULT) } catch (_: Exception) { null }
+        if (bytes == null || !receiver.append(index, bytes)) {
+            incomingFiles.remove(id)
+            sendWifiFileError(id, "Corrupted, duplicate, out-of-order, or incorrectly sized file chunk")
+            return
+        }
+        sendAppMessage(versioned(JSONObject().put("type", "file.ack").put("fileID", id).put("fileIndex", index)))
+        if (receiver.isComplete()) {
+            try {
+                val directory = context.getExternalFilesDir("Received") ?: context.filesDir
+                val saved = receiver.save(directory)
+                incomingFiles.remove(id)
+                sendAppMessage(versioned(JSONObject().put("type", "file.received").put("fileID", id).put("fileName", saved)))
+                service.updateStatus("File saved: $saved")
+            } catch (error: Exception) {
+                incomingFiles.remove(id)
+                sendWifiFileError(id, error.localizedMessage ?: "Could not safely save the received file")
+            }
+        }
+    }
+
+    private fun sendWifiFileError(id: String, detail: String) {
+        val packet = versioned(JSONObject().put("type", "file.error").put("detail", detail))
+        if (id.isNotBlank()) packet.put("fileID", id)
+        sendAppMessage(packet)
     }
 
     private fun deriveDirections(root: ByteArray): DirectionKeys = DirectionKeys(
@@ -787,6 +1112,8 @@ internal class WifiPeerEndpoint(
         authenticated = false
         sentSequence = 0
         receivedSequence = 0
+        synchronized(fragmentLock) { fragments.clear() }
+        incomingFiles.clear()
         if (clearStatus) service.updateWifiStatus("Secure Wi-Fi link disconnected", false)
     }
 }

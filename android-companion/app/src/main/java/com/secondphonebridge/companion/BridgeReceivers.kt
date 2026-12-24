@@ -14,15 +14,16 @@ import android.widget.Toast
 
 class SmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val isDefault = Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
         val action = intent.action
-        if (isDefault && action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
-        if (!isDefault && action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+        if (action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION && action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
+        if (context.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         val messages = try { Telephony.Sms.Intents.getMessagesFromIntent(intent).orEmpty() } catch (_: Exception) { emptyArray() }
         if (messages.isEmpty()) return
         val phone = messages.firstOrNull()?.originatingAddress ?: return
         val body = messages.joinToString(separator = "") { it.messageBody.orEmpty() }
-        BridgeService.current?.bridge?.sendIncomingSms(phone, body)
+        val service = BridgeService.current
+        service?.bridge?.sendIncomingSms(phone, body)
+        service?.wifi?.sendIncomingSms(phone, body)
     }
 }
 
@@ -65,7 +66,9 @@ class SmsSentReceiver : BroadcastReceiver() {
             SmsManager.RESULT_ERROR_NULL_PDU -> "The carrier rejected the SMS content"
             else -> "SMS sending failed"
         }
-        BridgeService.current?.bridge?.completeSms(phone, text, success, error, messageID)
+        val service = BridgeService.current
+        service?.bridge?.completeSms(phone, text, success, error, messageID)
+        service?.wifi?.completeSms(phone, text, success, error, messageID)
     }
 
     companion object {

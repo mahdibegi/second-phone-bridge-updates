@@ -1,7 +1,7 @@
 "use strict";
 
 const CACHE_PREFIX = "phonebridge-pwa-shell-";
-const CACHE_NAME = `${CACHE_PREFIX}v1.5.0`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.6.0`;
 const SHELL_URLS = [
   "./",
   "./index.html",

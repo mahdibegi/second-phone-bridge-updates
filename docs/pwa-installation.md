@@ -1,6 +1,6 @@
 # Install PhoneBridge PWA on iPhone
 
-The PWA includes a direct, authenticated Wi-Fi pairing flow with the Android companion. This milestone establishes the encrypted connection only; phone data sync, SMS, calls and transfers are not connected.
+The PWA includes a direct, authenticated Wi-Fi pairing flow with the Android companion. After that encrypted connection is authenticated, it syncs real Android contacts, SMS, call history, SIM and battery data, sends SMS replies or call requests, and sends files to Android. It is not a replacement for the native iPhone app and cannot read iPhone SMS or relay iPhone cellular call audio.
 
 ## Install from Safari
 
@@ -21,13 +21,13 @@ The same-origin HTTPS signaling service must be configured before pairing. For t
 
 The HTTPS service carries only signed offer/answer signaling and stores a token-hash-bound Redis room for at most 150 seconds; it does not carry messages, contacts or files. WebRTC uses direct host candidates with no STUN, TURN or payload relay. Guest Wi-Fi isolation, VPNs and router policies can block direct connections. The Android QR and signaling room expire; restart with a fresh Android QR after cancellation or timeout. Disconnect preserves the trusted pairing; Forget revokes the identity when connected and removes the browser's saved keys. If the PWA is offline when forgotten locally, also use Forget on Android.
 
-The secure connection does not sync contacts, messages, calls or SIM data in this milestone. Safari camera and WebRTC behavior must still be confirmed on real devices.
+After authentication, the direct connection syncs only what Android's permissions allow and reports unavailable fields or failed actions honestly. Real copies are kept in PWA memory for the session and are removed by Forget. Safari camera and WebRTC behavior must still be confirmed on real devices.
 
 If Add to Home Screen is missing, confirm the page is open in Safari and is served over HTTPS. iOS Safari does not use the Chromium `beforeinstallprompt` install flow; the Share sheet is the installation path.
 
 ## Offline shell and updates
 
-Load the PWA once while online so its service worker can cache the app shell. After a new version is published, reopen the PWA while online; if an update is waiting, use the in-app Update available button and the app will reload into that version. Offline mode currently covers only the install shell, not phone data or queued SMS.
+Load the PWA once while online so its service worker can cache the app shell. After a new version is published, reopen the PWA while online; if an update is waiting, use the in-app Update available button and the app will reload into that version. Offline mode currently covers only the install shell, not live phone data.
 
 ## Verification still required on a physical iPhone
 

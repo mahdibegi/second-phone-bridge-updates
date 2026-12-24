@@ -201,6 +201,40 @@ test("one-time signaling room carries a signed offer and answer, then rejects re
   assert.equal((await response.json()).cancelled, true);
 });
 
+test("one-time signaling works without Redis credentials", async (t) => {
+  const previousUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const previousToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  delete process.env.UPSTASH_REDIS_REST_URL;
+  delete process.env.UPSTASH_REDIS_REST_TOKEN;
+  const { requestBase, publicOrigin } = await startSignalingServer(t, new signaling.MemoryRedis());
+  t.after(() => {
+    if (previousUrl !== undefined) process.env.UPSTASH_REDIS_REST_URL = previousUrl;
+    if (previousToken !== undefined) process.env.UPSTASH_REDIS_REST_TOKEN = previousToken;
+  });
+  const android = identity();
+  const pairing = makePairing(android, publicOrigin + "/api/v1");
+  const client = { signer: identity(), agreement: identity() };
+  const offer = makeSignal("offer", client.signer, pairing, client);
+  const roomUrl = `${requestBase}/api/v1/rooms/${pairing.pairingId}`;
+  const headers = {
+    Origin: publicOrigin,
+    Authorization: "Bearer " + pairing.token,
+    "Content-Type": "application/json"
+  };
+  let response = await fetch(roomUrl + "/offer", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ pairing, offer })
+  });
+  assert.equal(response.status, 201);
+  response = await fetch(roomUrl + "/offer", { headers });
+  assert.equal(response.status, 200);
+  response = await fetch(roomUrl + "/offer", { headers });
+  assert.equal(response.status, 410);
+  response = await fetch(roomUrl + "/offer", { method: "DELETE", headers });
+  assert.equal(response.status, 200);
+});
+
 test("signaling rejects cross-origin browser requests before touching storage", async (t) => {
   const redis = new MemoryRedis();
   const { requestBase } = await startSignalingServer(t, redis);

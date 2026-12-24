@@ -167,69 +167,141 @@ internal object BridgeProtocol {
 
     fun dateSinceReference(millis: Long): Double = millis / 1000.0 - refDateSeconds
 
+    private data class ContactRow(
+        val id: String,
+        val name: String,
+        val phone: String,
+        val rank: Int
+    )
+    private data class ThreadGroup(
+        val phone: String,
+        val messages: MutableList<JSONObject>,
+        var simID: String = ""
+    )
+
+    private fun contactsSnapshot(context: Context): List<ContactRow> {
+        val result = ArrayList<ContactRow>()
+        if (context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
+        val resolver = context.contentResolver
+        val projection = arrayOf(
+            android.provider.ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+            android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER,
+            android.provider.ContactsContract.CommonDataKinds.Phone.TYPE,
+            android.provider.ContactsContract.CommonDataKinds.Phone.IS_PRIMARY
+        )
+        resolver.query(
+            android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            projection,
+            null,
+            null,
+            "${android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} COLLATE NOCASE ASC"
+        )?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+            val nameColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numberColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
+            val typeColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone.TYPE)
+            val primaryColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone.IS_PRIMARY)
+            while (cursor.moveToNext() && result.size < 10_000) {
+                val contactId = cursor.getString(idColumn)?.takeIf { it.isNotBlank() } ?: continue
+                val name = cursor.getString(nameColumn)?.trim()?.takeIf { it.isNotBlank() } ?: continue
+                val phone = cursor.getString(numberColumn)?.trim()?.takeIf { it.isNotBlank() } ?: continue
+                val rank = (if (cursor.getInt(primaryColumn) == 1) 2 else 0) +
+                    (if (cursor.getInt(typeColumn) == android.provider.ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE) 1 else 0)
+                result.add(ContactRow(contactId, name, phone, rank))
+            }
+        }
+        return result
+    }
+
+    private fun contactLookup(context: Context): Map<String, Pair<String, String>> {
+        val lookup = HashMap<String, Pair<String, String>>()
+        contactsSnapshot(context).forEach { row ->
+            val value = row.id to row.name
+            val digits = normalizeNumber(row.phone)
+            if (digits.isNotEmpty()) lookup.putIfAbsent(digits, value)
+            if (digits.length >= 10) lookup.putIfAbsent(digits.takeLast(10), value)
+            if (digits.length >= 7) lookup.putIfAbsent(digits.takeLast(9), value)
+        }
+        return lookup
+    }
+
+    private fun contactForPhone(
+        lookup: Map<String, Pair<String, String>>,
+        phone: String
+    ): Pair<String, String>? {
+        val digits = normalizeNumber(phone)
+        if (digits.isEmpty()) return null
+        return lookup[digits]
+            ?: if (digits.length >= 10) lookup[digits.takeLast(10)] else null
+            ?: if (digits.length >= 7) lookup[digits.takeLast(9)] else null
+    }
+
     fun contactsJson(context: Context): JSONArray {
         val result = JSONArray()
         if (context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
-        val resolver = context.contentResolver
-        val projection = arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone._ID, android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
-        resolver.query(android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI, projection, null, null, "${android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} COLLATE NOCASE ASC")?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone._ID)
-            val nameColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-            val numberColumn = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
-            while (cursor.moveToNext() && result.length() < 1000) {
-                val name = cursor.getString(nameColumn) ?: continue
-                val phone = cursor.getString(numberColumn) ?: continue
-                val initials = name.split(Regex("\\s+")).take(2).mapNotNull { it.firstOrNull()?.toString() }.joinToString("")
-                result.put(JSONObject().put("id", cursor.getString(idColumn)).put("name", name).put("phone", phone).put("initials", initials))
-            }
+        val picks = linkedMapOf<String, ContactRow>()
+        contactsSnapshot(context).forEach { row ->
+            val previous = picks[row.id]
+            if (previous == null || row.rank > previous.rank) picks[row.id] = row
+        }
+        picks.values.take(1000).forEach { row ->
+            val initials = row.name.split(Regex("\\s+")).take(2).mapNotNull { it.firstOrNull()?.toString() }.joinToString("")
+            result.put(JSONObject().put("id", row.id).put("name", row.name).put("phone", row.phone).put("initials", initials))
         }
         return result
     }
 
     fun conversationsJson(context: Context): JSONArray {
         val result = JSONArray()
-        if (context.checkSelfPermission(android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED ||
-            android.provider.Telephony.Sms.getDefaultSmsPackage(context) != context.packageName) return result
-        val groups = linkedMapOf<String, MutableList<JSONObject>>()
-        val projection = arrayOf("_id", "address", "body", "date", "type")
+        if (context.checkSelfPermission(android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
+        val groups = linkedMapOf<String, ThreadGroup>()
+        val projection = arrayOf("_id", "address", "body", "date", "type", "sub_id")
+        var added = 0
         context.contentResolver.query(android.provider.Telephony.Sms.CONTENT_URI, projection, null, null, "date DESC")?.use { cursor ->
             val idColumn = cursor.getColumnIndexOrThrow("_id")
             val addressColumn = cursor.getColumnIndexOrThrow("address")
             val bodyColumn = cursor.getColumnIndexOrThrow("body")
             val dateColumn = cursor.getColumnIndexOrThrow("date")
             val typeColumn = cursor.getColumnIndexOrThrow("type")
-            while (cursor.moveToNext()) {
-                val phone = cursor.getString(addressColumn) ?: continue
+            val subscriptionColumn = cursor.getColumnIndex("sub_id")
+            while (cursor.moveToNext() && added < 5000) {
+                val rawPhone = cursor.getString(addressColumn)?.trim().orEmpty()
                 val body = cursor.getString(bodyColumn) ?: continue
-                val id = cursor.getLong(idColumn).toString()
-                val millis = cursor.getLong(dateColumn)
-                val outgoing = cursor.getInt(typeColumn) == android.provider.Telephony.Sms.MESSAGE_TYPE_SENT
-                val item = JSONObject()
-                    .put("id", id)
+                if (rawPhone.isEmpty()) continue
+                val key = normalizeNumber(rawPhone).ifEmpty { rawPhone }
+                val group = groups[key]
+                if (group == null && groups.size >= 200) continue
+                val target = group ?: ThreadGroup(rawPhone, mutableListOf()).also { groups[key] = it }
+                if (target.simID.isBlank() && subscriptionColumn >= 0 && !cursor.isNull(subscriptionColumn)) {
+                    target.simID = cursor.getInt(subscriptionColumn).toString()
+                }
+                if (target.messages.size >= 100) continue
+                val type = cursor.getInt(typeColumn)
+                val outgoing = type == android.provider.Telephony.Sms.MESSAGE_TYPE_SENT ||
+                    type == android.provider.Telephony.Sms.MESSAGE_TYPE_OUTBOX
+                target.messages.add(JSONObject()
+                    .put("id", cursor.getLong(idColumn).toString())
                     .put("text", body)
-                    .put("date", dateSinceReference(millis))
+                    .put("date", dateSinceReference(cursor.getLong(dateColumn)))
                     .put("isOutgoing", outgoing)
-                    .put("isDemo", false)
-                val messages = groups.getOrPut(phone) { mutableListOf() }
-                if (messages.size < 100) messages.add(item)
+                    .put("isDemo", false))
+                added++
             }
         }
-        val namesByNumber = linkedMapOf<String, Pair<String, String>>()
-        val contacts = contactsJson(context)
-        for (i in 0 until contacts.length()) {
-            val contact = contacts.getJSONObject(i)
-            namesByNumber[contact.getString("phone")] = contact.getString("id") to contact.getString("name")
-        }
-        for ((phone, messages) in groups) {
-            val contact = namesByNumber[phone]
+        val lookup = contactLookup(context)
+        groups.forEach { (key, group) ->
+            val contact = contactForPhone(lookup, group.phone)
             val ordered = JSONArray()
-            messages.sortedBy { it.getDouble("date") }.forEach { ordered.put(it) }
-            result.put(JSONObject()
-                .put("id", phone)
-                .put("contactID", contact?.first ?: phone)
-                .put("contactName", contact?.second ?: phone)
-                .put("phone", phone)
-                .put("messages", ordered))
+            group.messages.sortedBy { it.getDouble("date") }.forEach { ordered.put(it) }
+            val conversation = JSONObject()
+                .put("id", key)
+                .put("contactID", contact?.first ?: group.phone)
+                .put("contactName", contact?.second ?: group.phone)
+                .put("phone", group.phone)
+                .put("messages", ordered)
+            if (group.simID.isNotBlank()) conversation.put("simID", group.simID)
+            result.put(conversation)
         }
         return result
     }
@@ -237,12 +309,7 @@ internal object BridgeProtocol {
     fun callsJson(context: Context): JSONArray {
         val result = JSONArray()
         if (context.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
-        val contactNames = linkedMapOf<String, String>()
-        val contacts = contactsJson(context)
-        for (i in 0 until contacts.length()) {
-            val contact = contacts.getJSONObject(i)
-            contactNames[normalizeNumber(contact.getString("phone"))] = contact.getString("name")
-        }
+        val lookup = contactLookup(context)
         val projection = arrayOf("_id", "number", "date", "type", "duration")
         context.contentResolver.query(android.provider.CallLog.Calls.CONTENT_URI, projection, null, null, "date DESC")?.use { cursor ->
             val idColumn = cursor.getColumnIndexOrThrow("_id")
@@ -251,16 +318,17 @@ internal object BridgeProtocol {
             val typeColumn = cursor.getColumnIndexOrThrow("type")
             val durationColumn = cursor.getColumnIndexOrThrow("duration")
             while (cursor.moveToNext() && result.length() < 100) {
-                val phone = cursor.getString(phoneColumn) ?: "Unknown"
+                val phone = cursor.getString(phoneColumn)?.takeIf { it.isNotBlank() } ?: "Unknown"
                 val type = cursor.getInt(typeColumn)
                 val direction = when (type) {
                     android.provider.CallLog.Calls.INCOMING_TYPE -> "incoming"
                     android.provider.CallLog.Calls.MISSED_TYPE, android.provider.CallLog.Calls.REJECTED_TYPE -> "missed"
                     else -> "outgoing"
                 }
+                val contact = contactForPhone(lookup, phone)
                 result.put(JSONObject()
                     .put("id", cursor.getString(idColumn))
-                    .put("contactName", contactNames[normalizeNumber(phone)] ?: phone)
+                    .put("contactName", contact?.second ?: phone)
                     .put("phone", phone)
                     .put("date", dateSinceReference(cursor.getLong(dateColumn)))
                     .put("direction", direction)
@@ -284,12 +352,21 @@ internal object BridgeProtocol {
         return result
     }
 
+    fun deviceStatusJson(context: Context): JSONObject {
+        val manager = context.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+        val level = manager?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+        return JSONObject()
+            .put("batteryLevel", level ?: JSONObject.NULL)
+            .put("charging", manager?.isCharging == true)
+    }
+
     fun syncPacket(context: Context): JSONObject = JSONObject()
         .put("type", "sync.result")
         .put("contacts", contactsJson(context))
         .put("conversations", conversationsJson(context))
         .put("calls", callsJson(context))
         .put("sims", simsJson(context))
+        .put("device", deviceStatusJson(context))
 
     /// The stored contact photo (thumbnail) as JPEG/PNG bytes, or null when the contact has none.
     fun contactPhoto(context: Context, contactId: String): ByteArray? {

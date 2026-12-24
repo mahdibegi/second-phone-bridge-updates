@@ -3,7 +3,6 @@ package com.secondphonebridge.companion
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -80,7 +79,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private val smsRoleRequest = 108
     private val permissionsRequest = 109
 
     private val darkMode: Boolean
@@ -632,7 +630,7 @@ class MainActivity : Activity() {
         smsRoleButton = actionButton(
             if (isSmsReady()) getString(R.string.sms_enabled) else getString(R.string.enable_sms),
             primary = !isSmsReady()
-        ) { requestSmsRole() }
+        ) { requestSmsPermissions() }
         smsRoleButton.isEnabled = !isSmsReady()
         sms.addView(smsRoleButton)
         content.addView(sms)
@@ -802,20 +800,22 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun requestSmsRole() {
-        val manager = getSystemService(RoleManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && manager.isRoleAvailable(RoleManager.ROLE_SMS)) {
-            AlertDialog.Builder(this)
-                .setTitle(R.string.sms_role_dialog_title)
-                .setMessage(R.string.sms_role_dialog_body)
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.continue_button) { _, _ ->
-                    startActivityForResult(manager.createRequestRoleIntent(RoleManager.ROLE_SMS), smsRoleRequest)
-                }
-                .show()
-        } else {
-            Toast.makeText(this, R.string.sms_role_unavailable, Toast.LENGTH_LONG).show()
-        }
+    private fun requestSmsPermissions() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.sms_role_dialog_title)
+            .setMessage(R.string.sms_role_dialog_body)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.continue_button) { _, _ ->
+                requestPermissions(
+                    arrayOf(
+                        Manifest.permission.READ_SMS,
+                        Manifest.permission.RECEIVE_SMS,
+                        Manifest.permission.SEND_SMS
+                    ),
+                    permissionsRequest
+                )
+            }
+            .show()
     }
 
     private fun requestCallControlPermissions() {
@@ -840,7 +840,6 @@ class MainActivity : Activity() {
             Manifest.permission.READ_PHONE_STATE
         )
         if (Build.VERSION.SDK_INT >= 31) {
-            values.add(Manifest.permission.BLUETOOTH_SCAN)
             values.add(Manifest.permission.BLUETOOTH_CONNECT)
             values.add(Manifest.permission.BLUETOOTH_ADVERTISE)
         }
@@ -854,8 +853,9 @@ class MainActivity : Activity() {
     private fun hasPermission(permission: String): Boolean = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     private fun isSmsReady(): Boolean =
-        android.provider.Telephony.Sms.getDefaultSmsPackage(this) == packageName &&
-            hasPermission(Manifest.permission.READ_SMS) && hasPermission(Manifest.permission.SEND_SMS)
+        hasPermission(Manifest.permission.READ_SMS) &&
+            hasPermission(Manifest.permission.RECEIVE_SMS) &&
+            hasPermission(Manifest.permission.SEND_SMS)
 
     private fun refreshRoleButton() {
         if (::smsRoleButton.isInitialized) {
@@ -898,29 +898,11 @@ class MainActivity : Activity() {
         null
     }
 
-    @Deprecated("Deprecated in Android; retained for system role result compatibility")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == smsRoleRequest) {
-            if (isSmsReady()) requestPermissions(
-                arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS),
-                permissionsRequest
-            )
-            refreshRoleButton()
-            renderContent()
-        }
-    }
-
     @Deprecated("Deprecated in Android; retained for runtime permission result compatibility")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == permissionsRequest) {
-            if (hasBasePermissions()) {
-                startBridgeService()
-                connectionMessage = getString(R.string.starting_bridge)
-            } else {
-                connectionMessage = getString(R.string.permissions_not_granted)
-            }
+            if (hasBasePermissions() && identity != null) startBridgeService()
             refreshRoleButton()
             renderContent()
         }

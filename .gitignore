@@ -8,3 +8,7 @@ android-companion/.gradle/
 android-companion/local.properties
 android-companion/keystore/
 android-companion/app/build/
+# The Gradle wrapper binary is fetched by CI; keeping it out of the
+# published site avoids shipping a jar with the static page.
+android-companion/gradle/wrapper/gradle-wrapper.jar
+android-companion/gradlew.bat

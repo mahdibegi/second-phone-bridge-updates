@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import UIKit
 import UniformTypeIdentifiers
 
@@ -28,6 +29,10 @@ enum FileTransferSupport {
     static let chunkSize = 16_384
     /// Anything larger would tie up the Bluetooth link for hours.
     static let maxFileSize = 12 * 1024 * 1024
+
+    static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
 
     static func mimeType(for url: URL) -> String {
         if let type = UTType(filenameExtension: url.pathExtension) {

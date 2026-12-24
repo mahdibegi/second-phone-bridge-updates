@@ -1908,11 +1908,24 @@ private struct PairingView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(L10n.text("pairingCode", language: store.language)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    HStack {
+                        Text(L10n.text("pairingCode", language: store.language))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            pastePairingCode()
+                        } label: {
+                            Label(L10n.text("paste", language: store.language), systemImage: "doc.on.clipboard")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderless)
+                    }
                     HStack(spacing: 10) {
                         TextField(L10n.text("pastePairingCode", language: store.language), text: $manualCode, axis: .vertical)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .textContentType(.URL)
                             .lineLimit(1...3)
                             .font(.footnote.monospaced())
                             .focused($manualCodeFocused)
@@ -1928,6 +1941,13 @@ private struct PairingView: View {
                     }
                 }
                 .padding(.horizontal, 20)
+
+                Text(L10n.text("pairingIDNote", language: store.language))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 26)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .background(Color(uiColor: .systemGroupedBackground))
@@ -1967,6 +1987,7 @@ private struct PairingView: View {
 
     private func requestCameraIfNeeded() {
         cameraAvailable = AVCaptureDevice.default(for: .video) != nil
+        prefillFromClipboard()
         guard cameraAvailable, !Self.isSimulator else {
             manualCodeFocused = true
             return
@@ -1983,14 +2004,36 @@ private struct PairingView: View {
         }
     }
 
+    /// Offers a pairing link already on the clipboard, so it only needs to be confirmed.
+    private func prefillFromClipboard() {
+        guard manualCode.isEmpty,
+              let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !clip.isEmpty else { return }
+        manualCode = clip
+    }
+
+    private func pastePairingCode() {
+        let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !clip.isEmpty else {
+            alertMessage = L10n.text("clipboardEmpty", language: store.language)
+            return
+        }
+        manualCode = clip
+        scannedCode = clip
+        validateCode()
+    }
+
     private func validateCode() {
+        let trimmed = scannedCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if PairingPayload.isIDOnly(trimmed) {
+            alertMessage = L10n.text("pairingIDOnlyHint", language: store.language)
+            return
+        }
         do {
-            _ = try PairingPayload.parse(scannedCode)
+            _ = try PairingPayload.parse(trimmed)
             showingConsent = true
         } catch {
-            let trimmed = scannedCode.trimmingCharacters(in: .whitespacesAndNewlines)
-            let looksLikeIDOnly = (8...32).contains(trimmed.count) && trimmed.allSatisfy(\.isHexDigit)
-            alertMessage = L10n.text(looksLikeIDOnly ? "pairingIDOnlyHint" : "invalidPairingCode", language: store.language)
+            alertMessage = L10n.text("invalidPairingCode", language: store.language)
         }
     }
 }

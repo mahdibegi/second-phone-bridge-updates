@@ -31,19 +31,30 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null
 
-      - name: Restore the release signing key
-        uses: actions/cache@v4
-        with:
-          path: android-companion/keystore
-          key: companion-release-keystore-v1
-
-      - name: Create signing key
-        run: bash ./scripts/make-release-keystore.sh
+      - name: Restore optional release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SPB_KEYSTORE_BASE64 }}
+          SPB_KEYSTORE_PASSWORD: ${{ secrets.SPB_KEYSTORE_PASSWORD }}
+          SPB_KEY_PASSWORD: ${{ secrets.SPB_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "No release signing keystore configured; release artifacts will be unsigned."
+            exit 0
+          fi
+          : "${SPB_KEYSTORE_PASSWORD:?Set the SPB_KEYSTORE_PASSWORD GitHub secret when configuring SPB_KEYSTORE_BASE64}"
+          : "${SPB_KEY_PASSWORD:?Set the SPB_KEY_PASSWORD GitHub secret when configuring SPB_KEYSTORE_BASE64}"
+          mkdir -p keystore
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/second-phone-bridge.jks
+          chmod 600 keystore/second-phone-bridge.jks
 
       - name: Run unit tests
         run: bash ./gradlew --no-daemon :app:testDebugUnitTest
 
       - name: Build companion APK and bundle
+        env:
+          SPB_KEYSTORE_PASSWORD: ${{ secrets.SPB_KEYSTORE_PASSWORD }}
+          SPB_KEY_ALIAS: ${{ secrets.SPB_KEY_ALIAS }}
+          SPB_KEY_PASSWORD: ${{ secrets.SPB_KEY_PASSWORD }}
         run: bash ./gradlew --no-daemon :app:assembleRelease :app:assembleDebug :app:bundleRelease
 
       - name: Upload APK
@@ -51,7 +62,7 @@ jobs:
         with:
           name: second-phone-bridge-android
           path: |
-            android-companion/app/build/outputs/apk/release/app-release.apk
+            android-companion/app/build/outputs/apk/release/app-release*.apk
             android-companion/app/build/outputs/apk/debug/app-debug.apk
             android-companion/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error

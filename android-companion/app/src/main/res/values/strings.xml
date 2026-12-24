@@ -6,7 +6,7 @@
     <string name="settings">Settings</string>
     <string name="help">Help</string>
     <string name="help_title">Connect your phones</string>
-    <string name="help_body">For the iPhone PWA, connect both phones to the same trusted Wi-Fi. Tap Show one-time QR here; on the iPhone scan it once and confirm this Android name and key fingerprint. Signed WebRTC signaling is exchanged automatically through a short-lived HTTPS service. Only temporary pairing signaling goes through that service; messages, contacts and files stay off it, and the WebRTC data channel is direct and end-to-end encrypted. The PWA reports connected only after both phones authenticate. This Wi-Fi milestone establishes the secure link only; phone-data sync is not enabled over it yet. The existing Bluetooth workflow remains available for the native iPhone app. No account is required. SMS sending in the Bluetooth workflow requires this app to be the default SMS app.</string>
+    <string name="help_body">For the iPhone PWA, connect both phones to the same trusted Wi-Fi. Tap Show one-time QR here; on the iPhone scan it once and confirm this Android name and key fingerprint. Signed WebRTC signaling is exchanged automatically through a short-lived HTTPS service. Only temporary pairing signaling goes through that service; messages, contacts and files stay off it, and the WebRTC data channel is direct and end-to-end encrypted. The PWA reports connected only after both phones authenticate. After both phones authenticate, the encrypted Wi-Fi channel can sync contacts, SMS, call history, SIMs and battery status, send SMS replies or call requests, and receive files. Cellular call audio is not relayed by the PWA. The existing Bluetooth workflow remains available for the native iPhone app. No account is required. For SMS sync and sending, grant Android’s read, receive and send SMS permissions; this app does not need to become the default SMS app.</string>
     <string name="android_this_phone">This phone</string>
     <string name="iphone">iPhone</string>
     <string name="connected_to_iphone">Connected to iPhone</string>
@@ -47,8 +47,8 @@
     <string name="enable_call_controls">Enable call controls</string>
     <string name="call_controls_dialog_title">Allow call controls?</string>
     <string name="call_controls_dialog_body">Phone-call access lets the iPhone request calls, answer and end them on this Android phone. Microphone access is used only for the optional call-audio capability check and audio relay. Android may restrict cellular call audio regardless of this permission.</string>
-    <string name="sms_setup_title">Text message sending</string>
-    <string name="sms_setup_body">Android requires a default SMS app to read conversations and send replies from this phone’s SIM. You can change the default app again in Settings.</string>
+    <string name="sms_setup_title">Text messages</string>
+    <string name="sms_setup_body">Allow this companion to read, receive and send SMS with its own Android permissions. Your default SMS app is not changed. You can revoke these permissions in Android Settings at any time.</string>
     <string name="sms_enabled">SMS sync enabled</string>
     <string name="enable_sms">Set up SMS sync</string>
     <string name="pairing_and_device">Legacy Bluetooth pairing</string>
@@ -57,7 +57,7 @@
     <string name="no_received_files">Files shared from the iPhone will appear here.</string>
     <string name="received_files_saved_here">Files shared from the iPhone are stored in this app’s private Received folder.</string>
     <string name="about_bridge">About this bridge</string>
-    <string name="about_bridge_body">A phone companion with a legacy encrypted Bluetooth workflow and one-scan Wi-Fi pairing for the iPhone PWA. Wi-Fi uses same-origin HTTPS signaling backed by short-lived Redis room state; phone data stays on the direct encrypted WebRTC channel. Wi-Fi sync is not enabled yet; no account is required.</string>
+    <string name="about_bridge_body">A phone companion with a legacy encrypted Bluetooth workflow and one-scan Wi-Fi pairing for the iPhone PWA. Wi-Fi uses same-origin HTTPS signaling and a short-lived room state; phone data and file bytes stay on the direct encrypted WebRTC channel. After pairing it can sync contacts, SMS, calls and battery status, send SMS replies or call requests, and receive files. Cellular call audio is not relayed by the PWA; no account is required.</string>
     <string name="audio_check_needs_bridge">Start the Bluetooth bridge first. Grant the requested permissions, then connect the iPhone before checking this phone’s call-audio support.</string>
     <string name="checking_audio">Checking this phone’s call-audio support…</string>
     <string name="audio_two_way">This phone reports two-way call audio support. Actual routing can still depend on the carrier and Android build.</string>
@@ -80,9 +80,9 @@
     <string name="unknown_error">Unknown error</string>
     <string name="permissions_dialog_title">Allow phone access?</string>
     <string name="permissions_dialog_body">Bluetooth access is used by the legacy native-iPhone connection. Contacts, call history and SIM status are used only for Bluetooth data sync you approve on the iPhone. Wi-Fi pairing uses internet access for the same-origin HTTPS signaling service and stores temporary signed offer/answer state for up to 150 seconds. Phone content is not sent through that service, and the WebRTC data channel is direct and encrypted. Phone-call controls and microphone access are optional and can be enabled separately in Settings.</string>
-    <string name="sms_role_dialog_title">Enable text message sync?</string>
-    <string name="sms_role_dialog_body">Android allows an app to read and send SMS only while it is the default SMS app. The system will ask you to confirm. You can switch back to your previous app at any time.</string>
-    <string name="sms_role_unavailable">The default SMS role is not available on this Android version.</string>
+    <string name="sms_role_dialog_title">Enable SMS access?</string>
+    <string name="sms_role_dialog_body">Android will ask for permission to read your messages, receive new SMS and send replies through this phone’s SIM. The companion does not replace your default SMS app.</string>
+    <string name="sms_role_unavailable">SMS permissions are not available on this Android version.</string>
     <string name="continue_button">Continue</string>
     <string name="cancel">Cancel</string>
     <string name="ok">OK</string>

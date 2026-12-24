@@ -27,8 +27,11 @@ final class BluetoothBridge: NSObject, ObservableObject {
     private var privateKey: P256.KeyAgreement.PrivateKey?
     private var sessionKey: SymmetricKey?
     private var incomingBuffer = Data()
-    private var outgoingChunks: [Data] = []
-    private var audioChunks: [Data] = []
+    private var outgoingFrames: [[Data]] = []
+    private var audioFrames: [[Data]] = []
+    private var activeFrameChunks: [Data] = []
+    private var activeChunkIndex = 0
+    private var queuedAudioChunks = 0
     private var isWriting = false
     private var hasConnectedBefore = false
     private var nearbyTimeout: DispatchWorkItem?
@@ -43,51 +46,89 @@ final class BluetoothBridge: NSObject, ObservableObject {
     func beginPairing(_ payload: PairingPayload) {
         do {
             let localKey = P256.KeyAgreement.PrivateKey()
-            try KeychainStore.save(localKey.rawRepresentation, account: "bridge.local.private")
-            UserDefaults.standard.set(try JSONEncoder().encode(payload), forKey: "bridge.pairing")
+            let payloadData = try JSONEncoder().encode(payload)
+            UserDefaults.standard.set(payloadData, forKey: "bridge.pairing")
+
+            // Keychain persistence is best-effort: the ECDH key is ephemeral and can be
+            // regenerated on the next launch. A keychain policy/device error must not prevent
+            // a valid Bluetooth pairing from starting.
+            do {
+                try KeychainStore.save(localKey.rawRepresentation, account: "bridge.local.private")
+            } catch {
+                KeychainStore.remove(account: "bridge.local.private")
+            }
             configureSession(payload: payload, privateKey: localKey)
             scanIfReady()
         } catch {
-            onError?("Could not prepare a secure pairing key.")
+            onError?("Could not prepare a secure pairing key: \(error.localizedDescription)")
         }
     }
 
     func restorePairing() {
         guard let payloadData = UserDefaults.standard.data(forKey: "bridge.pairing"),
-              let payload = try? JSONDecoder().decode(PairingPayload.self, from: payloadData),
-              let keyData = KeychainStore.load(account: "bridge.local.private"),
-              let localKey = try? P256.KeyAgreement.PrivateKey(rawRepresentation: keyData) else { return }
+              let stored = try? JSONDecoder().decode(PairingPayload.self, from: payloadData),
+              let encoded = try? JSONEncoder().encode(stored),
+              let text = String(data: encoded, encoding: .utf8),
+              let payload = try? PairingPayload.parse(text) else {
+            // Older ID-only records cannot authenticate the Android identity. Clear the
+            // unusable record so the app asks for a full QR instead of showing "paired".
+            if UserDefaults.standard.data(forKey: "bridge.pairing") != nil {
+                forgetPairing()
+                connectionState = "Pair again with the full Android QR code"
+                onStatus?(connectionState)
+            }
+            return
+        }
+
+        let localKey: P256.KeyAgreement.PrivateKey
+        if let keyData = KeychainStore.load(account: "bridge.local.private"),
+           let storedKey = try? P256.KeyAgreement.PrivateKey(rawRepresentation: keyData) {
+            localKey = storedKey
+        } else {
+            // Pairing can survive even when this installation cannot persist a keychain item.
+            // A fresh ECDH key is exchanged securely with the Android phone at reconnect.
+            localKey = P256.KeyAgreement.PrivateKey()
+            KeychainStore.remove(account: "bridge.local.private")
+            try? KeychainStore.save(localKey.rawRepresentation, account: "bridge.local.private")
+        }
         configureSession(payload: payload, privateKey: localKey)
         scanIfReady()
     }
 
     private func configureSession(payload: PairingPayload, privateKey: P256.KeyAgreement.PrivateKey) {
+        pairing = payload
+        self.privateKey = privateKey
+        sessionKey = nil
+        // The scanned full QR pins the Android public key before the Bluetooth handshake begins.
+        guard !payload.publicKey.isEmpty else { return }
         do {
             guard let remoteKeyData = Data(base64Encoded: payload.publicKey) else { throw PairingError.invalidCode }
-            let remoteKey = try P256.KeyAgreement.PublicKey(rawRepresentation: remoteKeyData)
-            let sharedSecret = try privateKey.sharedSecretFromKeyAgreement(with: remoteKey)
-            let key = sharedSecret.hkdfDerivedSymmetricKey(
-                using: SHA256.self,
-                salt: Data(payload.pairingID.utf8),
-                sharedInfo: Data("SecondPhoneBridge.v1".utf8),
-                outputByteCount: 32
-            )
-            pairing = payload
-            self.privateKey = privateKey
-            sessionKey = key
+            sessionKey = try sessionKey(with: privateKey, remoteRawKey: remoteKeyData, pairingID: payload.pairingID)
         } catch {
             onError?(PairingError.invalidCode.localizedDescription)
         }
     }
 
+    private func sessionKey(with privateKey: P256.KeyAgreement.PrivateKey, remoteRawKey: Data, pairingID: String) throws -> SymmetricKey {
+        let remoteKey = try P256.KeyAgreement.PublicKey(rawRepresentation: remoteRawKey)
+        let sharedSecret = try privateKey.sharedSecretFromKeyAgreement(with: remoteKey)
+        return sharedSecret.hkdfDerivedSymmetricKey(
+            using: SHA256.self,
+            salt: Data(pairingID.utf8),
+            sharedInfo: Data("SecondPhoneBridge.v1".utf8),
+            outputByteCount: 32
+        )
+    }
+
     func send(_ packet: BridgePacket) {
-        guard isConnected else {
+        let hello = packet.type == "hello"
+        guard isConnected || (hello && peripheral != nil && sendCharacteristic != nil) else {
             onError?("The Android phone is not connected.")
             return
         }
         do {
             let encoded: Data
-            if packet.type == "hello" {
+            if hello {
                 encoded = try JSONEncoder().encode(packet)
             } else if let sessionKey {
                 let plain = try JSONEncoder().encode(packet)
@@ -115,6 +156,16 @@ final class BluetoothBridge: NSObject, ObservableObject {
         pairing = nil
         privateKey = nil
         sessionKey = nil
+        isConnected = false
+        isSearching = false
+        isNearby = false
+        incomingBuffer.removeAll()
+        outgoingFrames.removeAll()
+        audioFrames.removeAll()
+        activeFrameChunks.removeAll()
+        activeChunkIndex = 0
+        queuedAudioChunks = 0
+        isWriting = false
         UserDefaults.standard.removeObject(forKey: "bridge.pairing")
         UserDefaults.standard.removeObject(forKey: "bridge.peripheralID")
         KeychainStore.remove(account: "bridge.local.private")
@@ -187,33 +238,41 @@ final class BluetoothBridge: NSObject, ObservableObject {
             chunks.append(framed.subdata(in: offset..<end))
             offset = end
         }
-        // Live call audio never waits behind a backlog: stale frames are dropped rather than
-        // played late, which is what would otherwise be heard as a delay during a call.
+        // Never interleave chunks of one frame with another frame in the byte stream.
+        // Realtime audio is prioritized only at whole-frame boundaries and is dropped
+        // when the backlog grows so stale speech is not played late.
         if realtime {
-            guard audioChunks.count < maxAudioChunks else { return }
-            audioChunks.append(contentsOf: chunks)
-            drainAudioQueue()
-            return
+            guard queuedAudioChunks + chunks.count <= maxAudioChunks else { return }
+            queuedAudioChunks += chunks.count
+            audioFrames.append(chunks)
+        } else {
+            outgoingFrames.append(chunks)
         }
-        outgoingChunks.append(contentsOf: chunks)
         pumpWriteQueue()
     }
 
-    /// Audio goes ahead of queued data so its latency stays low while someone is talking.
-    private func drainAudioQueue() {
+    private func pumpWriteQueue() {
         guard !isWriting, let peripheral, let sendCharacteristic else { return }
-        guard let chunk: Data = audioChunks.first ?? outgoingChunks.first else { return }
-        if audioChunks.isEmpty {
-            outgoingChunks.removeFirst()
-        } else {
-            audioChunks.removeFirst()
+        if activeChunkIndex >= activeFrameChunks.count {
+            activeFrameChunks.removeAll(keepingCapacity: true)
+            activeChunkIndex = 0
+            if !audioFrames.isEmpty {
+                activeFrameChunks = audioFrames.removeFirst()
+                queuedAudioChunks = max(0, queuedAudioChunks - activeFrameChunks.count)
+            } else if !outgoingFrames.isEmpty {
+                activeFrameChunks = outgoingFrames.removeFirst()
+            } else {
+                return
+            }
         }
+        guard activeChunkIndex < activeFrameChunks.count else {
+            pumpWriteQueue()
+            return
+        }
+        let chunk = activeFrameChunks[activeChunkIndex]
+        activeChunkIndex += 1
         isWriting = true
         peripheral.writeValue(chunk, for: sendCharacteristic, type: .withResponse)
-    }
-
-    private func pumpWriteQueue() {
-        drainAudioQueue()
     }
 
     private func receiveChunk(_ data: Data) {
@@ -243,6 +302,15 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 onError?("Could not authenticate data from the Android phone.")
                 return
             }
+            if !isConnected {
+                // Receiving a valid AES-GCM packet proves the Android phone owns the
+                // private key bound to the scanned QR's public identity.
+                isConnected = true
+                connectionState = "Connected — authenticated"
+                onStatus?(connectionState)
+                if hasConnectedBefore { onReconnect?() }
+                hasConnectedBefore = true
+            }
             onPacket?(packet)
             return
         }
@@ -251,8 +319,26 @@ final class BluetoothBridge: NSObject, ObservableObject {
             return
         }
         if packet.type == "hello.ack" {
-            guard packet.pairingID == pairing?.pairingID else {
-                onError?("The pairing code does not match this Android phone.")
+            guard let pairing,
+                  packet.pairingID == pairing.pairingID,
+                  let expectedKey = Data(base64Encoded: pairing.publicKey),
+                  let announcedKey = packet.publicKey.flatMap({ Data(base64Encoded: $0) }),
+                  expectedKey == announcedKey else {
+                onError?("The Android identity does not match the public key in the scanned pairing QR.")
+                disconnect()
+                return
+            }
+            if sessionKey == nil, let privateKey {
+                do {
+                    sessionKey = try sessionKey(with: privateKey, remoteRawKey: expectedKey, pairingID: pairing.pairingID)
+                } catch {
+                    onError?("Could not agree on a session key with the Android phone.")
+                    disconnect()
+                    return
+                }
+            }
+            guard sessionKey != nil else {
+                onError?("Could not establish an authenticated session with the Android phone.")
                 disconnect()
                 return
             }
@@ -273,12 +359,25 @@ private enum KeychainStore {
             kSecAttrService as String: "com.secondphonebridge.pairing",
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(query as CFDictionary)
+        let updatedValue: [String: Any] = [kSecValueData as String: data]
+        let updateStatus = SecItemUpdate(query as CFDictionary, updatedValue as CFDictionary)
+        if updateStatus == errSecSuccess { return }
+        guard updateStatus == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(updateStatus))
+        }
         var item = query
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(item as CFDictionary, nil)
-        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        let addStatus = SecItemAdd(item as CFDictionary, nil)
+        if addStatus == errSecSuccess { return }
+        if addStatus == errSecDuplicateItem {
+            let retryStatus = SecItemUpdate(query as CFDictionary, updatedValue as CFDictionary)
+            guard retryStatus == errSecSuccess else {
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(retryStatus))
+            }
+            return
+        }
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(addStatus))
     }
 
     static func load(account: String) -> Data? {
@@ -346,15 +445,15 @@ extension BluetoothBridge: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: "bridge.peripheralID")
-        isConnected = true
+        // The BLE link is up, but the app remains disconnected until the encrypted
+        // handshake has verified the Android identity.
+        isConnected = false
         isSearching = false
         isNearby = false
         nearbyTimeout?.cancel()
         connectionState = "Connected — securing…"
         onStatus?(connectionState)
         peripheral.discoverServices([Self.serviceID])
-        if hasConnectedBefore { onReconnect?() }
-        hasConnectedBefore = true
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
@@ -369,8 +468,11 @@ extension BluetoothBridge: CBCentralManagerDelegate {
         receiveCharacteristic = nil
         sendCharacteristic = nil
         incomingBuffer.removeAll()
-        outgoingChunks.removeAll()
-        audioChunks.removeAll()
+        outgoingFrames.removeAll()
+        audioFrames.removeAll()
+        activeFrameChunks.removeAll()
+        activeChunkIndex = 0
+        queuedAudioChunks = 0
         isWriting = false
         connectionState = "Connection lost — reconnecting…"
         onStatus?(connectionState)
@@ -431,7 +533,18 @@ extension BluetoothBridge: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         isWriting = false
-        if let error { onError?("Bluetooth write failed: \(error.localizedDescription)") }
+        if let error {
+            // A failed write leaves a partially transmitted frame. Reconnect and let the
+            // next authenticated sync rebuild state instead of sending corrupted bytes.
+            outgoingFrames.removeAll()
+            audioFrames.removeAll()
+            activeFrameChunks.removeAll()
+            activeChunkIndex = 0
+            queuedAudioChunks = 0
+            onError?("Bluetooth write failed: \(error.localizedDescription)")
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
         pumpWriteQueue()
     }
 }
