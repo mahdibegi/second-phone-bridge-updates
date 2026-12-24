@@ -186,6 +186,14 @@ internal object WifiPairingProtocol {
     }
 }
 
+/// A signaling request the signaling service answered with a deliberate HTTP error
+/// (expired room, wrong token, revoked identity). This ends the pairing.
+internal class SignalingHttpError(message: String) : IOException(message)
+
+/// A signaling request that could not be completed at the network layer (Wi-Fi drop,
+/// DNS failure, timeout). Polling may tolerate a few of these while the user is pairing.
+internal class SignalingTransportError(cause: Exception) : Exception(cause)
+
 internal class WifiPeerEndpoint(
     private val service: BridgeService,
     private val identity: BridgeProtocol.Identity
@@ -295,8 +303,12 @@ internal class WifiPeerEndpoint(
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             val response = if (responseText.isBlank()) JSONObject() else JSONObject(responseText)
-            if (status !in 200..299) throw IOException(response.optString("error", "Signaling service returned HTTP $status"))
+            if (status !in 200..299) throw SignalingHttpError(response.optString("error", "Signaling service returned HTTP $status"))
             response
+        } catch (error: SignalingHttpError) {
+            throw error
+        } catch (error: IOException) {
+            throw SignalingTransportError(error)
         } finally {
             connection.disconnect()
         }
@@ -315,9 +327,22 @@ internal class WifiPeerEndpoint(
     }
 
     private fun pollForOffer(pairing: PairingToken) {
+        // Brief Wi-Fi drops and cold server instances must not kill a pairing that the
+        // user is in the middle of scanning; a handful of consecutive transport failures
+        // are tolerated before the pairing is reported as failed.
+        var transportFailures = 0
         try {
             while (pollingToken == pairing.value && pendingPairing?.value == pairing.value && System.currentTimeMillis() < pairing.expiresAt) {
-                val response = signalRequest(pairing, "offer", "GET")
+                val response = try {
+                    signalRequest(pairing, "offer", "GET")
+                } catch (error: SignalingTransportError) {
+                    transportFailures += 1
+                    if (transportFailures > 5) {
+                        throw IllegalStateException("Could not reach the signaling service for the iPhone offer", error)
+                    }
+                    null
+                }
+                if (response != null) transportFailures = 0
                 val offer = response?.optJSONObject("offer")
                 if (offer != null && pollingToken == pairing.value && pendingPairing?.value == pairing.value) {
                     acceptOffer(offer.toString())

@@ -155,6 +155,21 @@ async function startSignalingServer(t, redis) {
   };
 }
 
+test("Android polling for the offer before the iPhone posts one waits instead of failing", async (t) => {
+  const redis = new MemoryRedis();
+  const { requestBase, publicOrigin } = await startSignalingServer(t, redis);
+  const android = identity();
+  const pairing = makePairing(android, publicOrigin + "/api/v1");
+  const response = await fetch(`${requestBase}/api/v1/rooms/${pairing.pairingId}/offer`, {
+    headers: {
+      Origin: publicOrigin,
+      Authorization: "Bearer " + pairing.token
+    }
+  });
+  assert.equal(response.status, 204);
+  assert.equal(redis.values.size, 0);
+});
+
 test("one-time signaling room carries a signed offer and answer, then rejects repeat reads", async (t) => {
   const redis = new MemoryRedis();
   const { requestBase, publicOrigin } = await startSignalingServer(t, redis);

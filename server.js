@@ -386,9 +386,11 @@ function createAppServer(options = {}) {
 
         if (stage === "offer" && request.method === "GET") {
           const result = await redisEval(redis, READ_OFFER, key, tokenHash);
-          if (result === "MISSING" || result === "USED") throw fail(410, "This one-time offer was already used or expired");
+          if (result === "USED") throw fail(410, "This one-time offer was already used or expired");
           if (result === "DENIED") throw fail(401, "The pairing token is invalid");
-          if (result === "WAIT") { response.writeHead(204, { "Cache-Control": "no-store" }); response.end(); return; }
+          // MISSING means the iPhone has not posted its offer yet: Android polls this
+          // endpoint while its QR is on screen, so an absent room must wait, not fail.
+          if (result === "MISSING" || result === "WAIT") { response.writeHead(204, { "Cache-Control": "no-store" }); response.end(); return; }
           let offer;
           try { offer = JSON.parse(result); } catch (_) { throw fail(503, "The stored signaling data is invalid"); }
           jsonResponse(response, 200, { offer: withToken(offer, token) });
