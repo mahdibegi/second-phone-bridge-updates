@@ -48,7 +48,7 @@ class MainActivity : Activity() {
     private var lastWifiQr: String? = null
     private var wifiQrDialog: AlertDialog? = null
     private var updateState = "idle"
-    private var updateMessage = getString(R.string.update_idle)
+    private var updateMessage = ""
     private var pendingUpdate: UpdateChecker.Candidate? = null
 
     private val uiPreferences by lazy { getSharedPreferences("bridge.ui", Context.MODE_PRIVATE) }
@@ -98,6 +98,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        updateMessage = getString(R.string.update_idle)
         connectionMessage = uiPreferences.getString("message", getString(R.string.waiting_for_iphone)) ?: getString(R.string.waiting_for_iphone)
         securelyConnected = uiPreferences.getBoolean("connected", false)
         wifiMessage = wifiPreferences.getString("message", getString(R.string.wifi_ready)) ?: getString(R.string.wifi_ready)
