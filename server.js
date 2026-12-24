@@ -94,9 +94,23 @@ function validatePairing(pairing, requestOrigin) {
   if (signalUrl.protocol !== "https:" || signalUrl.username || signalUrl.password || signalUrl.search || signalUrl.hash || signalUrl.pathname.replace(/\/$/, "") !== API_PREFIX) {
     throw fail(400, "The pairing QR has an unsafe signaling service address");
   }
-  if (requestOrigin && signalUrl.origin !== requestOrigin) throw fail(400, "The QR belongs to a different signaling service");
+  const allowedOrigins = Array.isArray(requestOrigin) ? requestOrigin : [requestOrigin].filter(Boolean);
+  if (allowedOrigins.length && !allowedOrigins.includes(signalUrl.origin)) throw fail(400, "The QR belongs to a different signaling service");
   if (!verifySignature(key, pairingSignatureInput(pairing), pairing.signature)) throw fail(400, "The Android pairing QR signature is invalid");
   return { key, signalUrl };
+}
+
+// A reverse proxy may rewrite the Host header, so the site's own origin is taken from
+// X-Forwarded-Host/X-Forwarded-Proto when present, with the received Host as a fallback.
+function requestOrigins(headers) {
+  const candidates = [];
+  const first = (name) => String(headers[name] || "").split(",")[0].trim();
+  const forwardedProto = first("x-forwarded-proto") || "https";
+  const forwardedHost = first("x-forwarded-host");
+  if (forwardedHost) candidates.push(forwardedProto + "://" + forwardedHost);
+  const host = first("host");
+  if (host && !candidates.includes("https://" + host)) candidates.push("https://" + host);
+  return candidates;
 }
 
 function validateSignal(signal, expectedKind, pairing, androidKey, expectedClient) {
@@ -327,9 +341,9 @@ function createAppServer(options = {}) {
   const rateBuckets = new Map();
   const server = http.createServer(async (request, response) => {
     const origin = request.headers.origin;
-    const publicOrigin = "https://" + (request.headers.host || "").split(",")[0].trim();
-    if (origin && origin !== publicOrigin) {
-      jsonResponse(response, 403, { error: "Cross-origin signaling is not allowed" });
+    const publicOrigins = requestOrigins(request.headers);
+    if (origin && !publicOrigins.includes(String(origin).trim())) {
+      jsonResponse(response, 403, { error: "Cross-origin signaling is not allowed", expected: publicOrigins });
       return;
     }
     response.setHeader("X-Content-Type-Options", "nosniff");
@@ -375,8 +389,8 @@ function createAppServer(options = {}) {
           const body = await readJson(request);
           const pairing = body && body.pairing;
           const offer = body && body.offer;
-          const { key: androidKey, signalUrl } = validatePairing(pairing, publicOrigin);
-          if (pairing.pairingId !== pairingId || pairing.token !== token || signalUrl.origin !== publicOrigin) throw fail(400, "Pairing authorization does not match this request");
+          const { key: androidKey, signalUrl } = validatePairing(pairing, publicOrigins);
+          if (pairing.pairingId !== pairingId || pairing.token !== token || !publicOrigins.includes(signalUrl.origin)) throw fail(400, "Pairing authorization does not match this request");
           validateSignal(offer, "offer", pairing, androidKey);
           const room = {
             tokenHash,

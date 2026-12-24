@@ -290,3 +290,36 @@ test("signaling rejects cross-origin browser requests before touching storage", 
   assert.equal(response.status, 403);
   assert.equal(redis.values.size, 0);
 });
+
+test("a reverse proxy that rewrites Host still accepts same-site signaling", async (t) => {
+  const redis = new MemoryRedis();
+  const { requestBase } = await startSignalingServer(t, redis);
+  const port = Number(new URL(requestBase).port);
+  const rawRequest = (headers, body) => new Promise((resolve, reject) => {
+    const request = require("node:http").request({
+      host: "127.0.0.1", port, method: "POST", path: "/api/v1/rooms/0123456789abcdef/offer", headers
+    }, (response) => {
+      let data = "";
+      response.on("data", (chunk) => { data += chunk; });
+      response.on("end", () => resolve({ status: response.statusCode, body: data }));
+    });
+    request.on("error", reject);
+    if (body) request.write(body);
+    request.end();
+  });
+  // The proxy rewrites Host to an internal address and forwards the public host.
+  const forwarded = await rawRequest({
+    Host: "phonebridge-internal.cluster.local",
+    "X-Forwarded-Host": "bridge.example",
+    "X-Forwarded-Proto": "https",
+    Origin: "https://bridge.example",
+    Authorization: "Bearer " + "A".repeat(43),
+    "Content-Type": "application/json"
+  }, "{ not json }");
+  assert.equal(forwarded.status, 400, "same-site signaling passes the origin gate");
+  const rejected = await rawRequest({
+    Host: "bridge.example",
+    Origin: "https://attacker.example"
+  }, "{}");
+  assert.equal(rejected.status, 403);
+});
