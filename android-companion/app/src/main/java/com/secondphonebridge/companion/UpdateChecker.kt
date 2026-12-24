@@ -166,7 +166,7 @@ internal object UpdateChecker {
                 }
             }
             val flags = if (Build.VERSION.SDK_INT >= 31) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             } else {
                 @Suppress("DEPRECATION")
                 PendingIntent.FLAG_UPDATE_CURRENT
