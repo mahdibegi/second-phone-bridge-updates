@@ -1,7 +1,6 @@
 package com.secondphonebridge.companion
 
 import android.content.Context
-import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.AlgorithmParameters
@@ -27,6 +26,30 @@ import javax.crypto.spec.SecretKeySpec
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 
+/**
+ * The wire base64 codec, written against java.util.Base64 instead of android.util.Base64 so the
+ * JVM unit tests exercise the real implementation (the android.jar stub throws there) while the
+ * app behaves identically on device. Decoding is lenient about alphabet and padding, matching
+ * what the phones have always sent each other; encoding stays byte-for-byte the same output.
+ */
+internal object WireBase64 {
+    fun encode(bytes: ByteArray): String = java.util.Base64.getEncoder().encodeToString(bytes)
+
+    fun decode(text: String): ByteArray {
+        val clean = text.filterNot { it.isWhitespace() }.replace('-', '+').replace('_', '/')
+        val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
+        return java.util.Base64.getDecoder().decode(padded)
+    }
+
+    fun encodeUrl(bytes: ByteArray): String = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+
+    fun decodeUrl(text: String): ByteArray {
+        val clean = text.filterNot { it.isWhitespace() }.replace('+', '-').replace('/', '_')
+        val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
+        return java.util.Base64.getUrlDecoder().decode(padded)
+    }
+}
+
 internal object BridgeProtocol {
     val serviceUuid: UUID = UUID.fromString("A18D3C80-5F6B-4CC9-91CB-2D7B4A490001")
     val phoneToAppUuid: UUID = UUID.fromString("A18D3C80-5F6B-4CC9-91CB-2D7B4A490002")
@@ -38,7 +61,7 @@ internal object BridgeProtocol {
     data class Identity(val pairingId: String, val displayName: String, val keyPair: KeyPair) {
         /// Uncompressed P-256 point (0x04 || X || Y), the form CryptoKit exchanges.
         val publicKeyBase64: String
-            get() = Base64.encodeToString(rawPublicKey(keyPair.public), Base64.NO_WRAP)
+            get() = WireBase64.encode(rawPublicKey(keyPair.public))
 
         fun qrText(): String {
             val json = JSONObject()
@@ -47,7 +70,7 @@ internal object BridgeProtocol {
                 .put("displayName", displayName)
                 .put("publicKey", publicKeyBase64)
                 .toString()
-            val payload = Base64.encodeToString(json.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val payload = WireBase64.encodeUrl(json.toByteArray(Charsets.UTF_8))
             return "spb://pair?payload=$payload"
         }
     }
@@ -60,8 +83,8 @@ internal object BridgeProtocol {
         val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         if (!replace) {
             val id = prefs.getString("pairingId", null)
-            val encryptedPrivate = prefs.getString("encryptedPrivateKey", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
-            val publicBytes = prefs.getString("publicKey", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+            val encryptedPrivate = prefs.getString("encryptedPrivateKey", null)?.let { WireBase64.decode(it) }
+            val publicBytes = prefs.getString("publicKey", null)?.let { WireBase64.decode(it) }
             if (id != null && encryptedPrivate != null && publicBytes != null && encryptedPrivate.size > 12) {
                 try {
                     val keyFactory = KeyFactory.getInstance("EC")
@@ -84,9 +107,9 @@ internal object BridgeProtocol {
         val encryptedPrivate = cipher.iv + cipher.doFinal(keyPair.private.encoded)
         prefs.edit()
             .putString("pairingId", id)
-            .putString("encryptedPrivateKey", Base64.encodeToString(encryptedPrivate, Base64.NO_WRAP))
+            .putString("encryptedPrivateKey", WireBase64.encode(encryptedPrivate))
             .remove("privateKey")
-            .putString("publicKey", Base64.encodeToString(rawPublicKey(keyPair.public), Base64.NO_WRAP))
+            .putString("publicKey", WireBase64.encode(rawPublicKey(keyPair.public)))
             .remove("keyScheme")
             .apply()
         return Identity(id, "Android phone", keyPair)
@@ -141,11 +164,11 @@ internal object BridgeProtocol {
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
         val encrypted = cipher.doFinal(packet.toString().toByteArray(Charsets.UTF_8))
         val combined = nonce + encrypted
-        return JSONObject().put("type", "secure").put("combined", Base64.encodeToString(combined, Base64.NO_WRAP))
+        return JSONObject().put("type", "secure").put("combined", WireBase64.encode(combined))
     }
 
     fun decryptEnvelope(envelope: JSONObject, key: ByteArray): JSONObject {
-        val combined = Base64.decode(envelope.getString("combined"), Base64.NO_WRAP)
+        val combined = WireBase64.decode(envelope.getString("combined"))
         require(combined.size > 28)
         val nonce = combined.copyOfRange(0, 12)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

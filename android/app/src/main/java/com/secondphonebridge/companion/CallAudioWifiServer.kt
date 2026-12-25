@@ -94,6 +94,24 @@ internal class CallAudioWifiServer(
         try {
             socket.tcpNoDelay = true
         } catch (_: Exception) { }
+        // A stale frame from the previous session must never reach the new client.
+        synchronized(queueLock) { outbound.clear() }
+        framesAvailable.drainPermits()
+        // The server greets first: a sealed hello that only the pairing key can open, so the
+        // iPhone verifies this endpoint before it sends anything. It is queued through the
+        // same writer as the audio, so hello can never interleave with a frame.
+        val currentKey = key
+        if (currentKey != null) {
+            val hello = try {
+                BridgeProtocol.frame(BridgeProtocol.encryptPacket(JSONObject().put("type", "audio.hello"), currentKey))
+            } catch (_: Exception) {
+                null
+            }
+            if (hello != null) {
+                synchronized(queueLock) { outbound.addLast(hello) }
+                framesAvailable.release()
+            }
+        }
         thread(name = "spb-call-audio-reader", isDaemon = true) { readLoop(socket) }
         thread(name = "spb-call-audio-writer", isDaemon = true) { writeLoop(socket) }
     }

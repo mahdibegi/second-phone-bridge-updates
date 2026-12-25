@@ -9,7 +9,6 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Process
-import android.util.Base64
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -189,7 +188,7 @@ class CallAudioBridge(
             }
             return
         }
-        val samples = BridgeProtocol.mulawDecode(Base64.decode(encoded, Base64.NO_WRAP))
+        val samples = BridgeProtocol.mulawDecode(WireBase64.decode(encoded))
         val track = uplinkTrack ?: openUplinkTrack()?.also { uplinkTrack = it } ?: return
         try {
             track.write(samples, 0, samples.size)
@@ -267,7 +266,7 @@ class CallAudioBridge(
                 emit(JSONObject()
                     .put("type", "call.audio")
                     .put("audioSequence", sequence.incrementAndGet())
-                    .put("audio", Base64.encodeToString(batch, Base64.NO_WRAP)))
+                    .put("audio", WireBase64.encode(batch)))
                 batch = ByteArray(0)
             }
         }

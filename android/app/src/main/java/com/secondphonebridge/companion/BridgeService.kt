@@ -27,7 +27,6 @@ import android.os.Build
 import android.os.IBinder
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
-import android.util.Base64
 import org.json.JSONObject
 import java.util.ArrayDeque
 import java.util.UUID
@@ -507,7 +506,7 @@ class BridgePeripheral(private val service: BridgeService) {
                 return
             }
             val remoteKey = packet.optString("publicKey")
-            val remoteDer = try { Base64.decode(remoteKey, Base64.NO_WRAP) } catch (_: Exception) { null }
+            val remoteDer = try { WireBase64.decode(remoteKey) } catch (_: Exception) { null }
             if (remoteDer == null) {
                 sendPlain(JSONObject().put("type", "error").put("detail", "The iPhone sent an invalid pairing key"))
                 return
@@ -607,7 +606,7 @@ class BridgePeripheral(private val service: BridgeService) {
             reportFileError(id, "Transfer was not started")
             return
         }
-        val bytes = try { Base64.decode(chunkBase64, Base64.NO_WRAP) } catch (_: Exception) { null }
+        val bytes = try { WireBase64.decode(chunkBase64) } catch (_: Exception) { null }
         if (bytes == null || !receiver.append(index, bytes)) {
             incomingFiles.remove(id)
             reportFileError(id, "Corrupted, duplicate, out-of-order, or incorrectly sized file chunk")
@@ -649,7 +648,7 @@ class BridgePeripheral(private val service: BridgeService) {
             val id = contact.optString("id").takeIf { it.isNotBlank() } ?: continue
             val bytes = BridgeProtocol.contactPhoto(context, id) ?: continue
             if (bytes.isEmpty() || bytes.size > 400_000) continue
-            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val encoded = WireBase64.encode(bytes)
             sendSecure(JSONObject().put("type", "contact.photo").put("phone", phone).put("photo", encoded))
             sent++
         }

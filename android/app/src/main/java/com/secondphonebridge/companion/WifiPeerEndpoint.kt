@@ -9,7 +9,6 @@ import android.os.Handler
 import android.os.Looper
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
-import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.DataChannel
@@ -49,9 +48,9 @@ internal object WifiPairingProtocol {
     const val SIGNAL_TTL_MS = 90_000L
     private const val PROTOCOL = "PhoneBridge.WebRTC.v1"
 
-    fun encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    fun encode(bytes: ByteArray): String = WireBase64.encodeUrl(bytes)
 
-    fun decode(value: String): ByteArray = Base64.decode(value, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    fun decode(value: String): ByteArray = WireBase64.decodeUrl(value)
 
     fun randomBytes(size: Int): ByteArray = ByteArray(size).also(SecureRandom()::nextBytes)
 
@@ -1269,7 +1268,7 @@ internal class WifiPeerEndpoint(
             sendWifiFileError(id, "Transfer was not started")
             return
         }
-        val bytes = try { Base64.decode(chunkBase64, Base64.DEFAULT) } catch (_: Exception) { null }
+        val bytes = try { WireBase64.decode(chunkBase64) } catch (_: Exception) { null }
         if (bytes == null || !receiver.append(index, bytes)) {
             incomingFiles.remove(id)
             sendWifiFileError(id, "Corrupted, duplicate, out-of-order, or incorrectly sized file chunk")

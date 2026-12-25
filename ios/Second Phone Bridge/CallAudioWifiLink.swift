@@ -132,9 +132,10 @@ final class CallAudioWifiLink: ObservableObject {
             return
         }
         if packet.type == "audio.hello" {
-            // A valid sealed packet proves the peer holds the pairing session key.
-            send(BridgePacket(type: "audio.hello_ack"))
+            // A valid sealed packet proves the peer holds the pairing session key. The link is
+            // marked connected first so the acknowledgement can go out on the same channel.
             isConnected = true
+            send(BridgePacket(type: "audio.hello_ack"))
             onStatus?("Call audio now travels over the direct Wi-Fi channel")
             return
         }

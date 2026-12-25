@@ -91,4 +91,7 @@ dependencies {
     implementation("io.github.webrtc-sdk:android:125.6422.07")
 
     testImplementation("junit:junit:4.13.2")
+    // The socket audio-channel test speaks the real JSON wire protocol on the JVM, where the
+    // android.jar org.json is a stub that throws; this real implementation replaces it.
+    testImplementation("org.json:json:20240303")
 }
