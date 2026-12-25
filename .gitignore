@@ -10,5 +10,8 @@ android/local.properties
 android/keystore/*
 !android/keystore/debug.keystore
 android/app/build/
-# The Gradle wrapper files stay tracked: CI's ./gradlew needs them and they were
-# committed before this rule existed.
+# The wrapper jar must stay untracked: the publishing host refuses .jar files. CI regenerates
+# it from the pinned Gradle (see the workflow's "Restore the Gradle wrapper jar" step).
+android/gradle/wrapper/gradle-wrapper.jar
+# The Gradle wrapper scripts stay tracked: CI's ./gradlew needs them.
+android/gradlew.bat

@@ -47,6 +47,15 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/second-phone-bridge.jks
           chmod 600 keystore/second-phone-bridge.jks
 
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      # The wrapper jar is not tracked: the publishing host refuses .jar files. Regenerate it
+      # from the pinned Gradle so ./gradlew works exactly as the wrapper properties say.
+      - name: Restore the Gradle wrapper jar
+        run: gradle wrapper --gradle-version 8.9 --no-daemon
+
       - name: Run unit tests
         run: bash ./gradlew --no-daemon :app:testDebugUnitTest
 
@@ -85,6 +94,14 @@ jobs:
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n1)"
           yes | "$SDKMANAGER" --licenses > /dev/null
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Restore the Gradle wrapper jar
+        working-directory: android
+        run: gradle wrapper --gradle-version 8.9 --no-daemon
 
       - name: Build the debug APK
         working-directory: android
@@ -150,7 +167,9 @@ jobs:
         if: steps.release_gate.outputs.publish == 'true'
         run: |
           sh android/scripts/build-magisk-module.sh "$PWD/second-phone-bridge-android.apk"
-          sha256sum android/dist/SecondPhoneBridge-privapp-module.zip | awk '{print $1}' > second-phone-bridge-privapp-module.zip.sha256
+          # gh uploads assets under their file name, so stage the canonical lowercase name.
+          cp android/dist/SecondPhoneBridge-privapp-module.zip second-phone-bridge-privapp-module.zip
+          sha256sum second-phone-bridge-privapp-module.zip | awk '{print $1}' > second-phone-bridge-privapp-module.zip.sha256
 
       - name: Publish the latest release
         if: steps.release_gate.outputs.publish == 'true'
@@ -161,14 +180,14 @@ jobs:
             gh release upload latest \
               second-phone-bridge-android.apk \
               second-phone-bridge-android.apk.sha256 \
-              android/dist/SecondPhoneBridge-privapp-module.zip \
+              second-phone-bridge-privapp-module.zip \
               second-phone-bridge-privapp-module.zip.sha256 \
               --clobber
           else
             gh release create latest \
               second-phone-bridge-android.apk \
               second-phone-bridge-android.apk.sha256 \
-              android/dist/SecondPhoneBridge-privapp-module.zip \
+              second-phone-bridge-privapp-module.zip \
               second-phone-bridge-privapp-module.zip.sha256 \
               --title "Android companion $version" \
               --notes "Latest Android companion build. SHA-256 is in the checksum files. The privapp module zip installs the companion as a privileged system app for two-way call audio (see android/PRIVILEGED-AUDIO.md)."
