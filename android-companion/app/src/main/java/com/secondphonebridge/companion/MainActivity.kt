@@ -50,6 +50,7 @@ class MainActivity : Activity() {
     private var updateState = "idle"
     private var updateMessage = ""
     private var pendingUpdate: UpdateChecker.Candidate? = null
+    private var awaitingInstallPermission = false
 
     private val uiPreferences by lazy { getSharedPreferences("bridge.ui", Context.MODE_PRIVATE) }
     private val wifiPreferences by lazy { getSharedPreferences("bridge.wifi.ui", Context.MODE_PRIVATE) }
@@ -145,6 +146,13 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::smsRoleButton.isInitialized) refreshRoleButton()
+        // Returning from the "Install unknown apps" screen: continue the update the user asked for.
+        if (awaitingInstallPermission) {
+            if (UpdateChecker.requestInstallPermission(this)) {
+                awaitingInstallPermission = false
+                installPendingUpdate()
+            }
+        }
         if (::content.isInitialized) renderContent()
     }
 
@@ -627,9 +635,11 @@ class MainActivity : Activity() {
             return
         }
         if (!UpdateChecker.requestInstallPermission(this)) {
+            awaitingInstallPermission = true
             UpdateChecker.openInstallPermissionSettings(this)
             return
         }
+        awaitingInstallPermission = false
         updateState = "downloading"
         updateMessage = getString(R.string.update_downloading)
         renderContent()

@@ -132,7 +132,12 @@ jobs:
           name: second-phone-bridge-android
           path: artifact
 
+      - name: Gate publication on the stable debug signing key
+        id: release_gate
+        run: echo "publish=$([ -f android-companion/keystore/debug.keystore ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
       - name: Select the signed debug APK and compute its checksum
+        if: steps.release_gate.outputs.publish == 'true'
         run: |
           apk_path="$(find artifact -type f -name 'app-debug.apk' | head -n 1)"
           [ -n "$apk_path" ] || { echo "No signed debug APK was produced"; exit 1; }
@@ -142,6 +147,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_ENV"
 
       - name: Publish the latest release
+        if: steps.release_gate.outputs.publish == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

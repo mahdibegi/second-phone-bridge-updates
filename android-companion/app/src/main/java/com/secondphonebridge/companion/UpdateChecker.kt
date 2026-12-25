@@ -59,7 +59,8 @@ internal object UpdateChecker {
     }
 
     fun requestInstallPermission(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < 31) return true
+        // The self-install session needs this grant on every Android version the app supports
+        // (minSdk 29), not only 12+; without it the session commit throws a SecurityException.
         return context.packageManager.canRequestPackageInstalls()
     }
 
@@ -209,11 +210,24 @@ internal class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != UpdateChecker.ACTION_INSTALL_STATUS) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-        if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) return
-        val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-        if (confirm != null) {
-            try { context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { }
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+            if (confirm != null) {
+                try { context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { }
+            }
+            Toast.makeText(context, "Second Phone Bridge update is ready to install", Toast.LENGTH_SHORT).show()
+            return
         }
-        Toast.makeText(context, "Second Phone Bridge update is ready to install", Toast.LENGTH_SHORT).show()
+        if (status != PackageInstaller.STATUS_FAILURE) return
+        val detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: ""
+        val reason = when {
+            detail.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", true) || detail.contains("incompatible", true) || detail.contains("conflict", true) ->
+                "the installed build was signed with a different key; uninstall it once, then install this update"
+            detail.contains("INSTALL_FAILED_VERSION_DOWNGRADE", true) || detail.contains("downgrade", true) ->
+                "the downloaded build is not newer than the installed one"
+            detail.isNotBlank() -> detail
+            else -> "the system installer rejected the update"
+        }
+        Toast.makeText(context, "Update failed: $reason", Toast.LENGTH_LONG).show()
     }
 }

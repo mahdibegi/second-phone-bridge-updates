@@ -15,6 +15,12 @@ val releaseKeyAlias = System.getenv("SPB_KEY_ALIAS") ?: "secondphonebridge"
 val releaseKeyPassword = System.getenv("SPB_KEY_PASSWORD") ?: releaseStorePassword
 val hasReleaseSigning = releaseKeystore.exists() && !releaseStorePassword.isNullOrBlank() && !releaseKeyPassword.isNullOrBlank()
 
+// A debug keystore committed in this private repository keeps the in-app updater working
+// across CI runs: ephemeral runner debug keys change every build, and Android refuses an
+// update signed with a different key. Safe to commit because the repository is private.
+val stableDebugKeystore = rootProject.file("keystore/debug.keystore")
+val hasStableDebugSigning = stableDebugKeystore.exists()
+
 android {
     namespace = "com.secondphonebridge.companion"
     compileSdk = 35
@@ -36,8 +42,8 @@ android {
         targetSdk = 35
         buildConfigField("String", "SIGNALING_BASE_URL", "\"$signalingBaseUrl\"")
         buildConfigField("String", "UPDATE_RELEASE_URL", "\"$updateReleaseUrl\"")
-        versionCode = 10
-        versionName = "1.4.5"
+        versionCode = 11
+        versionName = "1.4.6"
     }
 
     signingConfigs {
@@ -49,9 +55,22 @@ android {
                 keyPassword = releaseKeyPassword
             }
         }
+        if (hasStableDebugSigning) {
+            create("stableDebug") {
+                storeFile = stableDebugKeystore
+                storePassword = "secondphonebridge"
+                keyAlias = "spbdebug"
+                keyPassword = "secondphonebridge"
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (hasStableDebugSigning) {
+                signingConfig = signingConfigs.getByName("stableDebug")
+            }
+        }
         release {
             isMinifyEnabled = false
             if (hasReleaseSigning) {
