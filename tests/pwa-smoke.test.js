@@ -414,3 +414,53 @@ test("live message sync keeps stable ids, merges incremental updates and reports
     }
   }
 });
+
+test("call sync includes SIM and presentation details and only offers supported call controls", () => {
+  const app = read("app.js");
+  const companion = path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
+  const protocol = read(path.join(companion, "BridgeProtocol.kt"));
+  const endpoint = read(path.join(companion, "WifiPeerEndpoint.kt"));
+  const receivers = read(path.join(companion, "BridgeReceivers.kt"));
+
+  assert.match(protocol, /fun callDirection\(type: Int\)/);
+  assert.match(protocol, /fun callNumberPresentation\(presentation: Int\)/);
+  assert.match(protocol, /fun callAccessJson\(context: Context\)/);
+  assert.match(protocol, /put\("callAccess", callAccessJson\(context\)\)/);
+  assert.match(protocol, /phone_account_id/);
+  assert.match(protocol, /fun latestCallJson\(context: Context, sinceMillis: Long\)/);
+  assert.match(protocol, /fun findContact\(context: Context, phone: String\)/);
+
+  assert.match(endpoint, /fun sendCallIncoming\(/);
+  assert.match(endpoint, /fun sendCallState\(/);
+  assert.match(endpoint, /fun sendCallLogged\(/);
+  assert.match(endpoint, /"call\.answer" -> answerCallFromPwa\(message\)/);
+  assert.match(endpoint, /private fun answerCallFromPwa\(packet: JSONObject\)/);
+  assert.match(endpoint, /private fun endCallFromPwa\(packet: JSONObject\)/);
+  assert.match(endpoint, /telephonyCallState\(\)/);
+  assert.match(endpoint, /CALL_STATE_RINGING/);
+  assert.match(endpoint, /val ended = telecom\.endCall\(\)/);
+  assert.match(endpoint, /put\("type", "call\.result"\)/);
+  assert.match(receivers, /wifi\.sendCallIncoming\(/);
+  assert.match(receivers, /wifi\.sendCallState\("active"\)/);
+  assert.match(receivers, /wifi\.sendCallLogged\(entry\)/);
+
+  assert.match(app, /function normalizeLiveCallItem/);
+  assert.match(app, /callAccess: callAccess/);
+  assert.match(app, /access && access\.callPhone === false/);
+  assert.match(app, /access && access\.answerCalls === false/);
+  assert.match(app, /message\.type === "call\.incoming"/);
+  assert.match(app, /message\.type === "call\.logged"/);
+  assert.match(app, /message\.type === "call\.result"/);
+  assert.match(app, /function liveCallCard/);
+  assert.match(app, /data-action="live-call-answer"/);
+  assert.match(app, /data-action="live-call-end"/);
+  assert.match(app, /callSimLabel\(/);
+  assert.match(app, /privateNumber/);
+
+  for (const language of data.languages) {
+    for (const key of ["liveCallTitle", "callStarting", "callRinging", "callActiveAndroid", "callAnswer", "callEnd", "callLogMissing", "callPhoneMissing", "callControlPermissionMissing", "incomingCallToast", "privateNumber", "unknownNumber", "payphoneNumber"]) {
+      assert.equal(typeof wifiCopy[language.code][key], "string", `${language.code} is missing ${key}`);
+      assert.ok(wifiCopy[language.code][key].length > 0, `${language.code}.${key} is empty`);
+    }
+  }
+});

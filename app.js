@@ -8,7 +8,7 @@
   const strings = DATA.strings;
   const wifiCopy = window.PhoneBridgeWifiCopy || {};
   const shellCopy = window.PhoneBridgeShellCopy || {};
-  const SHELL_VERSION = "1.7.0";
+  const SHELL_VERSION = "1.8.0";
   const wifiApi = window.PhoneBridgeWifi;
   const appView = document.getElementById("app-view");
   const tabbar = document.getElementById("tabbar");
@@ -114,11 +114,14 @@
       sims: [],
       device: null,
       smsAccess: null,
+      callAccess: null,
       lastSync: 0,
       syncing: false,
       fileTransfer: null,
       fileBuffer: null,
-      callState: ""
+      callState: "",
+      activeCall: null,
+      callControlPending: ""
     };
   }
 
@@ -225,6 +228,9 @@
           }
         });
       });
+      state.live.activeCall = null;
+      state.live.callState = "";
+      state.live.callControlPending = "";
     }
     render();
     if (snapshot.connected && !wasConnected) {
@@ -417,6 +423,22 @@
     return contact ? contact.phone : (item.phone || "");
   }
 
+  function callPhoneText(call) {
+    const phone = personPhone(call);
+    if (phone) return phone;
+    if (call.numberPresentation === "private") return t("privateNumber");
+    if (call.numberPresentation === "payphone") return t("payphoneNumber");
+    return t("unknownNumber");
+  }
+
+  function callSimLabel(call) {
+    if (!call) return "";
+    const name = call.sim || "";
+    const number = call.simNumber || "";
+    if (name && number) return name + " · " + number;
+    return name || number;
+  }
+
   function initialsFor(item) {
     const contact = item.contactId ? contactFor(item.contactId) : item;
     if (contact && contact.initials) return contact.initials;
@@ -477,6 +499,42 @@
     return Math.min(100, Math.round((transfer.sentChunks / transfer.chunkCount) * 100));
   }
 
+  function matchLiveContact(contacts, phone) {
+    const digits = phoneDigits(phone);
+    if (!digits) return null;
+    let found = contacts.find(function (contact) { return phoneDigits(contact.phone) === digits; });
+    if (found) return found;
+    const tail = digits.length >= 9 ? digits.slice(-9) : digits;
+    return contacts.find(function (contact) {
+      const other = phoneDigits(contact.phone);
+      return other.length >= 7 && (digits.endsWith(other) || other.endsWith(digits) || (tail.length >= 7 && other.endsWith(tail)));
+    }) || null;
+  }
+
+  function normalizeLiveCallItem(item, index, matchContact, simById) {
+    if (!item || typeof item !== "object") return null;
+    const contact = matchContact(item.phone);
+    const simID = item.simID != null && String(item.simID) !== "" ? String(item.simID) : "";
+    const knownSim = simID && simById ? simById.get(simID) : null;
+    const presentation = ["private", "unknown", "payphone"].includes(item.numberPresentation) ? item.numberPresentation : "";
+    const phone = String(item.phone || "");
+    const call = {
+      id: String(item.id != null ? item.id : ("call-" + index)),
+      contactId: contact ? contact.id : null,
+      name: String(item.contactName || phone || ""),
+      phone: phone,
+      date: androidDate(item.date),
+      direction: ["incoming", "outgoing", "missed"].includes(item.direction) ? item.direction : "incoming",
+      duration: Math.max(0, Number(item.duration) || 0),
+      simID: simID,
+      sim: knownSim ? knownSim.name : String(item.simName || ""),
+      simNumber: knownSim && knownSim.number ? String(knownSim.number) : "",
+      usedSpeaker: null
+    };
+    if (presentation) call.numberPresentation = presentation;
+    return call;
+  }
+
   function normalizeLiveSync(packet) {
     const contacts = [];
     const contactById = new Map();
@@ -507,15 +565,7 @@
     sims.forEach(function (sim) { simById.set(String(sim.id), sim); });
 
     function matchContact(phone) {
-      const digits = phoneDigits(phone);
-      if (!digits) return null;
-      let found = contacts.find(function (contact) { return phoneDigits(contact.phone) === digits; });
-      if (found) return found;
-      const tail = digits.length >= 9 ? digits.slice(-9) : digits;
-      return contacts.find(function (contact) {
-        const other = phoneDigits(contact.phone);
-        return other.length >= 7 && (digits.endsWith(other) || other.endsWith(digits) || (tail.length >= 7 && other.endsWith(tail)));
-      }) || null;
+      return matchLiveContact(contacts, phone);
     }
 
     const conversations = (Array.isArray(packet.conversations) ? packet.conversations : []).map(function (item, index) {
@@ -544,21 +594,8 @@
     });
 
     const calls = (Array.isArray(packet.calls) ? packet.calls : []).map(function (item, index) {
-      const contact = matchContact(item.phone);
-      const simID = item.simID != null ? String(item.simID) : "";
-      return {
-        id: String(item.id != null ? item.id : ("call-" + index)),
-        contactId: contact ? contact.id : null,
-        name: String(item.contactName || item.phone || ""),
-        phone: String(item.phone || ""),
-        date: androidDate(item.date),
-        direction: item.direction || "incoming",
-        duration: Math.max(0, Number(item.duration) || 0),
-        simID: simID,
-        sim: simById.has(simID) ? simById.get(simID).name : "",
-        usedSpeaker: null
-      };
-    });
+      return normalizeLiveCallItem(item, index, matchContact, simById);
+    }).filter(Boolean);
 
     const device = packet.device && typeof packet.device === "object" ? {
       batteryLevel: Number.isFinite(Number(packet.device.batteryLevel)) ? Math.max(0, Math.min(100, Number(packet.device.batteryLevel))) : null,
@@ -571,7 +608,14 @@
       send: packet.smsAccess.send === true
     } : null;
 
-    return { contacts: contacts, conversations: conversations, calls: calls, sims: sims, device: device, smsAccess: smsAccess };
+    const callAccess = packet.callAccess && typeof packet.callAccess === "object" ? {
+      readCallLog: packet.callAccess.readCallLog === true,
+      phoneState: packet.callAccess.phoneState === true,
+      callPhone: packet.callAccess.callPhone === true,
+      answerCalls: packet.callAccess.answerCalls === true
+    } : null;
+
+    return { contacts: contacts, conversations: conversations, calls: calls, sims: sims, device: device, smsAccess: smsAccess, callAccess: callAccess };
   }
 
   // An incremental sync carries only new messages; fold them into what is already known
@@ -583,6 +627,7 @@
     if (incoming.device) current.device = incoming.device;
     current.calls = incoming.calls;
     if (incoming.smsAccess) current.smsAccess = incoming.smsAccess;
+    if (incoming.callAccess) current.callAccess = incoming.callAccess;
     incoming.conversations.forEach(function (conversation) {
       let target = current.conversations.find(function (item) { return String(item.id) === String(conversation.id); });
       if (!target) {
@@ -612,6 +657,22 @@
       });
       sortLiveMessages(target);
     });
+  }
+
+  function normalizeLiveCallFromEvent(item) {
+    const simById = new Map();
+    state.live.sims.forEach(function (sim) { simById.set(String(sim.id), sim); });
+    const contacts = state.live.contacts;
+    return normalizeLiveCallItem(item, 0, function (phone) { return matchLiveContact(contacts, phone); }, simById);
+  }
+
+  function mergeLiveCall(call) {
+    if (!call) return;
+    const index = state.live.calls.findIndex(function (item) { return String(item.id) === String(call.id); });
+    if (index >= 0) state.live.calls[index] = Object.assign({}, state.live.calls[index], call);
+    else state.live.calls.unshift(call);
+    state.live.calls.sort(function (a, b) { return b.date - a.date; });
+    state.live.lastSync = Date.now();
   }
 
   function restoreLiveQueue(live, queued) {
@@ -700,6 +761,8 @@
       live.fileTransfer = state.live.fileTransfer;
       live.fileBuffer = state.live.fileBuffer;
       live.callState = state.live.callState;
+      live.activeCall = state.live.activeCall;
+      live.callControlPending = state.live.callControlPending;
       state.live = live;
       render();
       return;
@@ -730,11 +793,77 @@
       return;
     }
     if (message.type === "call.started") {
+      const requestID = String(message.requestID || "");
+      const current = state.live.activeCall;
+      if (current && (!requestID || String(current.requestID || "") === requestID)) {
+        current.state = "starting";
+      } else {
+        state.live.activeCall = {
+          requestID: requestID,
+          phone: String(message.phone || ""),
+          contactName: String(message.contactName || message.phone || ""),
+          simID: String(message.simID || ""),
+          date: androidDate(message.date),
+          state: "starting"
+        };
+      }
+      state.live.callState = "starting";
+      render();
       showToast(t("callRequested"));
       return;
     }
+    if (message.type === "call.incoming") {
+      const caller = String(message.contactName || message.phone || t("unknownCaller"));
+      state.live.callState = "ringing";
+      state.live.activeCall = {
+        phone: String(message.phone || ""),
+        contactName: caller,
+        simID: String(message.simID || ""),
+        date: androidDate(message.date),
+        state: "ringing"
+      };
+      state.live.callControlPending = "";
+      render();
+      showToast(t("incomingCallToast").replace("{name}", caller));
+      return;
+    }
     if (message.type === "call.state") {
-      state.live.callState = message.detail || "";
+      const detail = message.detail || "";
+      state.live.callState = detail;
+      state.live.callControlPending = "";
+      if (detail === "idle") {
+        state.live.activeCall = null;
+        render();
+        // Android writes the finished call to its call log just after the call ends.
+        window.setTimeout(function () {
+          if (state.wifi.connected) requestLiveSync();
+        }, 1500);
+        return;
+      }
+      if (detail === "ringing" || detail === "active") {
+        if (!state.live.activeCall) {
+          state.live.activeCall = { phone: "", contactName: "", simID: "", date: Date.now(), state: detail };
+        } else {
+          state.live.activeCall.state = detail;
+        }
+      }
+      render();
+      return;
+    }
+    if (message.type === "call.logged") {
+      const call = normalizeLiveCallFromEvent(message);
+      if (call) {
+        mergeLiveCall(call);
+        render();
+      }
+      return;
+    }
+    if (message.type === "call.result") {
+      state.live.callControlPending = "";
+      if (message.ok === false && state.live.activeCall && message.action === "answer") {
+        state.live.activeCall.state = "ringing";
+      }
+      showToast(message.detail || t("callRequested"));
       render();
       return;
     }
@@ -745,6 +874,13 @@
           found.message.deliveryState = "failed";
           upsertLiveQueue(queueEntryFor(found.conversation, found.message));
         }
+      }
+      if (message.requestID && state.live.activeCall && String(state.live.activeCall.requestID || "") === String(message.requestID)) {
+        state.live.activeCall = null;
+        state.live.callState = "";
+        state.live.callControlPending = "";
+      } else if (message.action === "call.answer" || message.action === "call.end") {
+        state.live.callControlPending = "";
       }
       showToast(message.detail || t("liveSendFailed"));
       render();
@@ -901,6 +1037,10 @@
     sendLiveMessagePacket(found.conversation, found.message);
   }
 
+  function newCallRequestId() {
+    return "call-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+  }
+
   function sendLiveCall(phone, name, simID) {
     const number = String(phone || "").trim();
     if (!number) return;
@@ -908,16 +1048,61 @@
       showToast(t("connectToSend"));
       return;
     }
+    const access = state.live.callAccess;
+    if (access && access.callPhone === false) {
+      showToast(t("callPhoneMissing"));
+      return;
+    }
+    const requestID = newCallRequestId();
     const chosen = simID || (state.live.sims[0] ? state.live.sims[0].id : "");
+    state.live.activeCall = {
+      requestID: requestID,
+      phone: number,
+      contactName: String(name || number),
+      simID: chosen,
+      date: Date.now(),
+      state: "requesting"
+    };
+    state.live.callState = "requesting";
+    render();
     wifiTransport.sendAppMessage({
       v: 1,
       type: "call.request",
+      requestID: requestID,
       contactName: String(name || number),
       phone: number,
       simID: chosen
-    }).then(function () {
-      showToast(t("callRequested"));
     }).catch(function () {
+      const active = state.live.activeCall;
+      if (active && active.requestID === requestID) {
+        state.live.activeCall = null;
+        state.live.callState = "";
+      }
+      render();
+      showToast(t("liveSendFailed"));
+    });
+  }
+
+  function sendLiveCallControl(kind) {
+    if (!state.wifi.connected) {
+      showToast(t("connectToSend"));
+      return;
+    }
+    const access = state.live.callAccess;
+    if (access && access.answerCalls === false) {
+      showToast(t("callControlPermissionMissing"));
+      return;
+    }
+    if (state.live.callControlPending) return;
+    state.live.callControlPending = kind;
+    render();
+    wifiTransport.sendAppMessage({
+      v: 1,
+      type: kind,
+      requestID: newCallRequestId()
+    }).catch(function () {
+      state.live.callControlPending = "";
+      render();
       showToast(t("liveSendFailed"));
     });
   }
@@ -1165,6 +1350,46 @@
       '<input type="file" hidden data-change="live-file"></label>' + status + '</div></section>';
   }
 
+  function liveCallCard() {
+    if (state.sampleMode || !state.wifi.connected) return "";
+    const call = state.live.activeCall;
+    const callState = state.live.callState;
+    if (!call && !["requesting", "starting", "ringing", "active"].includes(callState)) return "";
+    const visualState = call && call.state ? call.state : callState;
+    const status = visualState === "ringing" ? t("callRinging") :
+      visualState === "active" ? t("callActiveAndroid") : t("callStarting");
+    const name = call && (call.contactName || call.phone) ? (call.contactName || call.phone) : t("unknownCaller");
+    const phone = call && call.phone ? call.phone : "";
+    const access = state.live.callAccess || null;
+    const pending = !!state.live.callControlPending;
+    let actions = "";
+    if (access && access.answerCalls) {
+      if (visualState === "ringing") {
+        actions += '<button class="button button-primary" type="button" data-action="live-call-answer"' + (pending ? " disabled" : "") + '>' + icon("call", 16) + '<span>' + esc(t("callAnswer")) + '</span></button>';
+      }
+      if (visualState === "ringing" || visualState === "active") {
+        actions += '<button class="button button-secondary" type="button" data-action="live-call-end"' + (pending ? " disabled" : "") + '>' + esc(t("callEnd")) + '</button>';
+      }
+    }
+    const permissionNote = access && access.answerCalls === false
+      ? '<p class="muted-note">' + esc(t("callControlPermissionMissing")) + '</p>' : "";
+    return '<section class="section-block" aria-label="' + esc(t("liveCallTitle")) + '"><div class="section-heading"><h2>' + esc(t("liveCallTitle")) + '</h2></div>' +
+      '<div class="settings-card"><p><strong>' + esc(name) + '</strong>' + (phone && phone !== name ? ' · <span dir="ltr">' + esc(phone) + '</span>' : '') + '</p>' +
+      '<p role="status">' + esc(status) + '</p><p class="muted-note">' + esc(t("audioLimit")) + '</p>' +
+      (actions ? '<div class="wifi-actions">' + actions + '</div>' : "") + permissionNote + '</div></section>';
+  }
+
+  function callPermissionNotice() {
+    if (state.sampleMode) return "";
+    const access = state.live.callAccess;
+    if (!access) return "";
+    const parts = [];
+    if (access.readCallLog === false) parts.push(t("callLogMissing"));
+    if (access.callPhone === false) parts.push(t("callPhoneMissing"));
+    if (!parts.length) return "";
+    return '<aside class="notice-card" role="status"><span aria-hidden="true">!</span><p>' + esc(parts.join(" ")) + '</p></aside>';
+  }
+
   function offlineBanner() {
     if (shell.online) return "";
     return '<aside class="notice-card" role="status"><span aria-hidden="true">!</span><p>' + esc(t("shellOfflineNote")) + '</p></aside>';
@@ -1239,7 +1464,7 @@
     const hasStats = state.sampleMode || data.calls.length || data.conversations.length || data.contacts.length;
 
     return '<section class="home-hero"><p class="eyebrow">' + esc(state.sampleMode ? t("sampleMode") : t("appName")) + '</p><h1>' + esc(t("greeting")) + '</h1><p class="hero-copy">' + esc(t("greetingSub")) + '</p></section>' +
-      offlineBanner() + connectionCard() + modeNotice() + liveFileCard() +
+      offlineBanner() + connectionCard() + liveCallCard() + modeNotice() + liveFileCard() +
       (hasStats ? '<section class="stats-grid" aria-label="' + esc(state.sampleMode ? t("sampleOnly") : t("liveBadge")) + '"><article class="stat-card"><span>' + esc(t("callsCount")) + '</span><strong>' + data.calls.length + '</strong></article><article class="stat-card"><span>' + esc(t("messagesCount")) + '</span><strong>' + data.conversations.length + '</strong></article><article class="stat-card"><span>' + esc(t("contactsCount")) + '</span><strong>' + data.contacts.length + '</strong></article></section>' : '') +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("quickSearch")) + '</h2></div><div class="quick-actions"><button class="quick-action" type="button" data-action="go-search">' + icon("search", 20) + '<span>' + esc(t("search")) + '</span></button><button class="quick-action" type="button" data-action="go-call-log">' + icon("list", 20) + '<span>' + esc(t("callLog")) + '</span></button></div></section>' +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("recentCalls")) + '</h2><button class="text-button" type="button" data-action="go-tab" data-tab="calls">' + esc(t("seeAll")) + '</button></div>' + recentCalls + '</section>' +
@@ -1266,7 +1491,7 @@
       return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true), '<span class="row-end">' + (call.direction === "missed" ? '<span class="missed-dot" aria-label="' + esc(t("missed")) + '"></span>' : icon("chevron", 16)) + '</span>');
     }).join("") + '</div>';
     else body = emptyListState(query, "emptyCalls");
-    return pageHeading(t("calls"), listSubtitle(), action) + modeNotice() + listSearch(query, "calls-search", t("searchPlaceholder"), true) + body;
+    return pageHeading(t("calls"), listSubtitle(), action) + liveCallCard() + modeNotice() + callPermissionNotice() + listSearch(query, "calls-search", t("searchPlaceholder"), true) + body;
   }
 
   function smsPermissionNotice() {
@@ -1357,7 +1582,7 @@
     return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + modeNotice() +
       '<section class="contact-profile"><div class="profile-avatar">' + avatar(contact, 82) + '</div><h1>' + esc(contact.name) + '</h1><p class="phone-number">' + esc(contact.phone) + '</p><div class="profile-actions"><button class="button button-secondary" type="button" data-action="demo-call" data-phone="' + esc(contact.phone) + '" data-name="' + esc(contact.name) + '">' + icon("call", 17) + '<span>' + esc(t("call")) + '</span></button><button class="button button-primary" type="button" data-action="message-contact" data-id="' + esc(contact.id) + '">' + icon("message", 17) + '<span>' + esc(t("message")) + '</span></button></div></section>' +
       ruleCard +
-      '<aside class="notice-card"><span>' + icon("info", 18) + '</span><p>' + esc(state.sampleMode ? t("demoCall") : t("callLimit")) + '</p></aside>';
+      '<aside class="notice-card"><span>' + icon("info", 18) + '</span><p>' + esc(state.sampleMode ? t("demoCall") : (state.wifi.connected && state.live.callAccess && state.live.callAccess.callPhone === false ? t("callPhoneMissing") : t("callLimit"))) + '</p></aside>';
   }
 
   function renderCompose(route) {
@@ -1450,7 +1675,7 @@
       '<div class="call-log-tools"><label class="field-label" for="call-range">' + esc(t("dateRange")) + '</label><select id="call-range" data-change="call-range">' + options.map(function (option) { return '<option value="' + option[0] + '"' + (range === option[0] ? ' selected' : '') + '>' + esc(t(option[1])) + '</option>'; }).join("") + '</select>' +
       (range === "custom" ? '<div class="date-range-fields"><label>' + esc(t("from")) + '<input type="date" data-change="call-from" value="' + esc(route.data.from || "") + '"></label><label>' + esc(t("to")) + '<input type="date" data-change="call-to" value="' + esc(route.data.to || "") + '"></label></div>' : '') +
       '<label class="field-label" for="call-log-search">' + esc(t("search")) + '</label><input id="call-log-search" class="plain-input" type="search" data-focus-key="call-log-search" data-input="call-log-query" value="' + esc(route.data.query || "") + '" placeholder="' + esc(t("searchPlaceholder")) + '"></div>' +
-      (calls.length ? '<div class="record-list">' + calls.map(function (call) { return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true) + (call.duration ? " · " + durationText(call.duration) : ""), '<span class="record-call-meta">' + esc(call.sim || "") + (call.usedSpeaker ? ' · ' + esc(t("speakerUsed")) : "") + '</span>'); }).join("") + '</div>' : emptyListState(route.data.query, "noCallsRange"));
+      (calls.length ? '<div class="record-list">' + calls.map(function (call) { return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true) + (call.duration ? " · " + durationText(call.duration) : ""), '<span class="record-call-meta">' + esc(callSimLabel(call)) + (call.usedSpeaker ? ' · ' + esc(t("speakerUsed")) : "") + '</span>'); }).join("") + '</div>' : emptyListState(route.data.query, "noCallsRange"));
   }
 
   function renderCallDetail(route) {
@@ -1458,10 +1683,11 @@
     if (!call) return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + pageHeading(t("callDetails"), listSubtitle()) + emptyListState("", "emptyCalls");
     const phone = personPhone(call);
     const name = personName(call);
+    const sim = callSimLabel(call);
     return '<button type="button" class="back-button" data-action="back">' + icon("back", 18) + esc(t("back")) + '</button>' + modeNotice() +
-      '<section class="detail-card"><div class="detail-avatar">' + avatar(call, 76) + '</div><h1>' + esc(name) + '</h1><p class="phone-number">' + esc(phone) + '</p><span class="direction-chip ' + (call.direction === "missed" ? "is-missed" : "") + '">' + icon("call", 15) + esc(t(call.direction)) + '</span>' +
-      '<p class="phone-number call-detail-date">' + esc(dateText(call.date, true)) + '</p><dl class="detail-list"><div><dt>' + esc(t("duration")) + '</dt><dd>' + esc(durationText(call.duration)) + '</dd></div><div><dt>' + esc(t("sim")) + '</dt><dd>' + esc(call.sim || "—") + '</dd></div>' + (call.usedSpeaker === true ? '<div><dt>' + esc(t("speakerUsed")) + '</dt><dd>✓</dd></div>' : '') + '</dl>' +
-      '<button class="button button-secondary button-wide" type="button" data-action="demo-call" data-phone="' + esc(phone) + '" data-name="' + esc(name) + '">' + icon("call", 17) + '<span>' + esc(t("call")) + '</span></button></section>';
+      '<section class="detail-card"><div class="detail-avatar">' + avatar(call, 76) + '</div><h1>' + esc(name) + '</h1><p class="phone-number">' + esc(callPhoneText(call)) + '</p><span class="direction-chip ' + (call.direction === "missed" ? "is-missed" : "") + '">' + icon("call", 15) + esc(t(call.direction)) + '</span>' +
+      '<p class="phone-number call-detail-date">' + esc(dateText(call.date, true)) + '</p><dl class="detail-list"><div><dt>' + esc(t("duration")) + '</dt><dd>' + esc(durationText(call.duration)) + '</dd></div><div><dt>' + esc(t("sim")) + '</dt><dd>' + esc(sim || "—") + '</dd></div>' + (call.usedSpeaker === true ? '<div><dt>' + esc(t("speakerUsed")) + '</dt><dd>✓</dd></div>' : '') + '</dl>' +
+      (phone ? '<button class="button button-secondary button-wide" type="button" data-action="demo-call" data-phone="' + esc(phone) + '" data-name="' + esc(name) + '">' + icon("call", 17) + '<span>' + esc(t("call")) + '</span></button>' : '') + '</section>';
   }
 
   function renderSettings() {
@@ -1593,9 +1819,9 @@
     if (!calls.length) return;
     const lines = [t("callLog"), t(route.data.range === "week" ? "last7Days" : route.data.range === "month" ? "last30Days" : route.data.range === "custom" ? "customRange" : "allDates"), ""];
     calls.forEach(function (call) {
-      const parts = [dateText(call.date, true), personName(call) + " (" + personPhone(call) + ")", t(call.direction)];
+      const parts = [dateText(call.date, true), personName(call) + " (" + callPhoneText(call) + ")", t(call.direction)];
       if (call.duration) parts.push(durationText(call.duration));
-      if (call.sim) parts.push(call.sim);
+      if (callSimLabel(call)) parts.push(callSimLabel(call));
       if (call.usedSpeaker) parts.push(t("speakerUsed"));
       if (state.sampleMode) parts.push(t("sampleOnly"));
       lines.push(parts.join(" | "));
@@ -1814,6 +2040,8 @@
       }
     }
     else if (action === "retry-message") retryLiveMessage(id);
+    else if (action === "live-call-answer") sendLiveCallControl("call.answer");
+    else if (action === "live-call-end") sendLiveCallControl("call.end");
     else if (action === "live-file-retry") retryLiveFile();
     else if (action === "live-file-cancel") cancelLiveFile();
     else if (action === "use-recent") {

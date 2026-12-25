@@ -34,23 +34,59 @@ class CallStateReceiver : BroadcastReceiver() {
         if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
         if (context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
-        val bridge = BridgeService.current?.bridge ?: return
+        val service = BridgeService.current ?: return
+        val bridge = service.bridge
+        val wifi = service.wifi
         when (state) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
                 if (lastState != state) {
-                    val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER) ?: "Unknown"
+                    val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)?.takeIf { it.isNotBlank() } ?: "Unknown"
+                    val subscription = intent.getIntExtra("subscription", -1)
+                    callStartedAt = System.currentTimeMillis()
                     bridge.sendIncomingCall(number)
                     bridge.sendCallState("ringing")
+                    val lookupContext = context.applicationContext
+                    Thread {
+                        val contactName = BridgeProtocol.findContact(lookupContext, number)?.name
+                        wifi.sendCallIncoming(number, contactName, if (subscription >= 0) subscription.toString() else null)
+                    }.start()
                 }
             }
-            TelephonyManager.EXTRA_STATE_OFFHOOK -> bridge.sendCallState("active")
-            TelephonyManager.EXTRA_STATE_IDLE -> bridge.sendCallState("idle")
+            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                if (callStartedAt == 0L) callStartedAt = System.currentTimeMillis()
+                if (lastState != state) {
+                    bridge.sendCallState("active")
+                    wifi.sendCallState("active")
+                }
+            }
+            TelephonyManager.EXTRA_STATE_IDLE -> {
+                if (lastState != state) {
+                    bridge.sendCallState("idle")
+                    wifi.sendCallState("idle")
+                    // Android writes the finished call to the call log shortly after the state
+                    // returns to idle; deliver that real row so a missed call appears live.
+                    val since = if (callStartedAt > 0) callStartedAt - 2_000 else System.currentTimeMillis() - 30_000
+                    val lookupContext = context.applicationContext
+                    Thread {
+                        for (attempt in 0 until 3) {
+                            if (attempt > 0) Thread.sleep(1_200)
+                            val entry = BridgeProtocol.latestCallJson(lookupContext, since)
+                            if (entry != null) {
+                                wifi.sendCallLogged(entry)
+                                break
+                            }
+                        }
+                    }.start()
+                }
+                callStartedAt = 0
+            }
         }
         lastState = state
     }
 
     companion object {
         @Volatile private var lastState: String? = null
+        @Volatile private var callStartedAt: Long = 0L
     }
 }
 

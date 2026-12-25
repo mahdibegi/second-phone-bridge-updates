@@ -802,6 +802,29 @@ internal class WifiPeerEndpoint(
         try { appExecutor.execute { sendAppMessage(packet) } } catch (_: Exception) { }
     }
 
+    fun sendCallIncoming(phone: String, contactName: String?, simID: String?) {
+        if (!authenticated) return
+        val packet = versioned(JSONObject()
+            .put("type", "call.incoming")
+            .put("phone", phone)
+            .put("contactName", contactName?.takeIf { it.isNotBlank() } ?: phone)
+            .put("date", BridgeProtocol.dateSinceReference(System.currentTimeMillis())))
+        if (!simID.isNullOrBlank()) packet.put("simID", simID)
+        try { appExecutor.execute { sendAppMessage(packet) } } catch (_: Exception) { }
+    }
+
+    fun sendCallState(detail: String) {
+        if (!authenticated) return
+        val packet = versioned(JSONObject().put("type", "call.state").put("detail", detail))
+        try { appExecutor.execute { sendAppMessage(packet) } } catch (_: Exception) { }
+    }
+
+    fun sendCallLogged(call: JSONObject) {
+        if (!authenticated) return
+        val packet = versioned(JSONObject(call.toString()).put("type", "call.logged"))
+        try { appExecutor.execute { sendAppMessage(packet) } } catch (_: Exception) { }
+    }
+
     private fun versioned(packet: JSONObject): JSONObject = packet.put("v", WifiPairingProtocol.VERSION)
 
     private fun dispatchAppMessage(message: JSONObject) {
@@ -865,8 +888,8 @@ internal class WifiPeerEndpoint(
             }
             "sms.send" -> sendSmsFromPwa(message)
             "call.request" -> placeCallFromPwa(message)
-            "call.answer" -> answerCallFromPwa()
-            "call.end" -> endCallFromPwa()
+            "call.answer" -> answerCallFromPwa(message)
+            "call.end" -> endCallFromPwa(message)
             "file.start" -> startIncomingWifiFile(message)
             "file.chunk" -> handleIncomingWifiFileChunk(message)
             "file.cancel" -> incomingFiles.remove(message.optString("fileID"))
@@ -942,12 +965,20 @@ internal class WifiPeerEndpoint(
         }
     }
 
+    private fun callErrorResponse(packet: JSONObject, detail: String) {
+        val response = versioned(JSONObject()
+            .put("type", "error")
+            .put("detail", detail)
+            .put("action", packet.optString("type")))
+        val requestID = packet.optString("requestID")
+        if (requestID.isNotBlank()) response.put("requestID", requestID)
+        sendAppMessage(response)
+    }
+
     private fun placeCallFromPwa(packet: JSONObject) {
         val phone = packet.optString("phone").trim()
         val simId = packet.optString("simID")
-        fun fail(detail: String) {
-            sendAppMessage(versioned(JSONObject().put("type", "error").put("detail", detail)))
-        }
+        fun fail(detail: String) = callErrorResponse(packet, detail)
         if (phone.isBlank()) {
             fail("Call recipient is missing")
             return
@@ -974,45 +1005,91 @@ internal class WifiPeerEndpoint(
                 extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
             }
             telecom.placeCall(android.net.Uri.parse("tel:${android.net.Uri.encode(phone)}"), extras)
-            sendAppMessage(versioned(JSONObject()
+            val response = versioned(JSONObject()
                 .put("type", "call.started")
                 .put("phone", phone)
                 .put("contactName", packet.optString("contactName", phone))
                 .put("simID", simId)
                 .put("date", BridgeProtocol.dateSinceReference(System.currentTimeMillis()))
-                .put("detail", "Call started on the Android phone; cellular call audio stays on Android in the PWA workflow")))
+                .put("detail", "Android dialer accepted the call request; the call state follows when Android reports it"))
+            val requestID = packet.optString("requestID")
+            if (requestID.isNotBlank()) response.put("requestID", requestID)
+            sendAppMessage(response)
         } catch (error: Exception) {
             fail(error.localizedMessage ?: "Could not place call")
         }
     }
 
-    private fun answerCallFromPwa() {
+    private fun telephonyCallState(): Int? {
+        if (context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null
+        return try {
+            (context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager)?.callState
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun sendCallControlResult(packet: JSONObject, action: String, detail: String) {
+        val response = versioned(JSONObject()
+            .put("type", "call.result")
+            .put("action", action)
+            .put("ok", true)
+            .put("detail", detail))
+        val requestID = packet.optString("requestID")
+        if (requestID.isNotBlank()) response.put("requestID", requestID)
+        sendAppMessage(response)
+    }
+
+    private fun answerCallFromPwa(packet: JSONObject) {
+        fun fail(detail: String) = callErrorResponse(packet, detail)
         if (context.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            sendAppMessage(versioned(JSONObject().put("type", "error").put("detail", "Answering a call needs the phone-call permission on Android")))
+            fail("Answering a call needs the phone-call permission on Android")
+            return
+        }
+        val callState = telephonyCallState()
+        if (callState == null) {
+            fail("Android could not verify the ringing call: phone-state permission is not granted")
+            return
+        }
+        if (callState != android.telephony.TelephonyManager.CALL_STATE_RINGING) {
+            fail("Android is not ringing right now")
             return
         }
         try {
             val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
             @Suppress("DEPRECATION")
             telecom.acceptRingingCall()
-            sendAppMessage(versioned(JSONObject().put("type", "call.state").put("detail", "active")))
+            sendCallControlResult(packet, "answer", "Android is answering the ringing call")
         } catch (error: Exception) {
-            sendAppMessage(versioned(JSONObject().put("type", "error").put("detail", error.localizedMessage ?: "Could not answer the call")))
+            fail(error.localizedMessage ?: "Could not answer the call")
         }
     }
 
-    private fun endCallFromPwa() {
+    private fun endCallFromPwa(packet: JSONObject) {
+        fun fail(detail: String) = callErrorResponse(packet, detail)
         if (context.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            sendAppMessage(versioned(JSONObject().put("type", "error").put("detail", "Ending a call needs the phone-call permission on Android")))
+            fail("Ending a call needs the phone-call permission on Android")
+            return
+        }
+        val callState = telephonyCallState()
+        if (callState == null) {
+            fail("Android could not verify the active call: phone-state permission is not granted")
+            return
+        }
+        if (callState == android.telephony.TelephonyManager.CALL_STATE_IDLE) {
+            fail("There is no active call on Android")
             return
         }
         try {
             val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
-            @Suppress("DEPRECATION")
-            telecom.endCall()
-            sendAppMessage(versioned(JSONObject().put("type", "call.state").put("detail", "idle")))
+            val ended = telecom.endCall()
+            if (!ended) {
+                fail("Android could not end the current call")
+                return
+            }
+            sendCallControlResult(packet, "end", "Android is ending the call")
         } catch (error: Exception) {
-            sendAppMessage(versioned(JSONObject().put("type", "error").put("detail", error.localizedMessage ?: "Could not end the call")))
+            fail(error.localizedMessage ?: "Could not end the call")
         }
     }
 

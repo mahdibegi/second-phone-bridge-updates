@@ -180,6 +180,41 @@ internal object BridgeProtocol {
     )
 
     internal data class IncomingSms(val messageID: String, val dateMillis: Long, val read: Boolean?)
+    internal data class ContactMatch(val id: String, val name: String)
+    private data class SimEntry(val id: String, val name: String, val number: String?)
+
+    private const val CALL_TYPE_INCOMING = 1
+    private const val CALL_TYPE_OUTGOING = 2
+    private const val CALL_TYPE_MISSED = 3
+    private const val CALL_TYPE_VOICEMAIL = 4
+    private const val CALL_TYPE_REJECTED = 5
+    private const val CALL_TYPE_BLOCKED = 6
+    private const val CALL_TYPE_ANSWERED_EXTERNALLY = 7
+
+    /// Android call-log types that represent a call the user did not answer are all missed;
+    /// anything else other than an outgoing call can only be an incoming one.
+    fun callDirection(type: Int): String = when (type) {
+        CALL_TYPE_OUTGOING -> "outgoing"
+        CALL_TYPE_MISSED, CALL_TYPE_VOICEMAIL, CALL_TYPE_REJECTED, CALL_TYPE_BLOCKED -> "missed"
+        CALL_TYPE_INCOMING, CALL_TYPE_ANSWERED_EXTERNALLY -> "incoming"
+        else -> "incoming"
+    }
+
+    /// Only reports a presentation restriction when Android actually recorded one.
+    fun callNumberPresentation(presentation: Int): String? = when (presentation) {
+        2 -> "private"
+        3 -> "unknown"
+        4 -> "payphone"
+        else -> null
+    }
+
+    /// Permissions Android has granted for call history and call control, so the PWA only
+    /// offers requests the phone can actually carry out and explains missing history.
+    fun callAccessJson(context: Context): JSONObject = JSONObject()
+        .put("readCallLog", context.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        .put("phoneState", context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        .put("callPhone", context.checkSelfPermission(android.Manifest.permission.CALL_PHONE) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        .put("answerCalls", context.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
 
     /// Delivery state from the SMS provider's status column; null when Android has none.
     fun deliveryState(status: Int): String? = when (status) {
@@ -379,48 +414,123 @@ internal object BridgeProtocol {
         return result
     }
 
-    fun callsJson(context: Context): JSONArray {
+    fun findContact(context: Context, phone: String): ContactMatch? {
+        val match = contactForPhone(contactLookup(context), phone) ?: return null
+        return ContactMatch(match.first, match.second)
+    }
+
+    private fun simEntries(context: Context): List<SimEntry> {
+        if (context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != android.content.pm.PackageManager.PERMISSION_GRANTED) return emptyList()
+        val manager = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? android.telephony.SubscriptionManager ?: return emptyList()
+        val subscriptions = try { manager.activeSubscriptionInfoList.orEmpty() } catch (_: Exception) { emptyList() }
+        return subscriptions.mapIndexed { index, info ->
+            val label = try {
+                info.displayName?.toString()
+            } catch (_: Exception) {
+                null
+            }?.takeIf { it.isNotBlank() } ?: "SIM ${index + 1}"
+            val number = try {
+                info.number?.takeIf { it.isNotBlank() }?.takeLast(4)
+            } catch (_: Exception) {
+                null
+            }?.let { "•••• $it" }
+            SimEntry(info.subscriptionId.toString(), label, number)
+        }
+    }
+
+    private fun phoneAccountLabel(context: Context, accountId: String): String? {
+        val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? android.telecom.TelecomManager ?: return null
+        return try {
+            val handle = telecom.callCapablePhoneAccounts.firstOrNull { it.id == accountId } ?: return null
+            telecom.getPhoneAccount(handle)?.label?.toString()?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveSim(context: Context, rawAccountId: String?, subscriptions: List<SimEntry>): Pair<String, String>? {
+        val raw = rawAccountId?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val subscription = subscriptions.firstOrNull { it.id == raw }
+        if (subscription != null) return subscription.id to subscription.name
+        return raw to (phoneAccountLabel(context, raw) ?: "")
+    }
+
+    private fun callJsonFromCursor(
+        context: Context,
+        cursor: android.database.Cursor,
+        lookup: Map<String, Pair<String, String>>,
+        subscriptions: List<SimEntry>
+    ): JSONObject {
+        val idColumn = cursor.getColumnIndexOrThrow("_id")
+        val phoneColumn = cursor.getColumnIndexOrThrow("number")
+        val dateColumn = cursor.getColumnIndexOrThrow("date")
+        val typeColumn = cursor.getColumnIndexOrThrow("type")
+        val durationColumn = cursor.getColumnIndexOrThrow("duration")
+        val accountColumn = cursor.getColumnIndex("phone_account_id")
+        val cachedNameColumn = cursor.getColumnIndex("cached_name")
+        val presentationColumn = cursor.getColumnIndex("number_presentation")
+
+        val rawPhone = cursor.getString(phoneColumn)?.trim().orEmpty()
+        val presentation = if (presentationColumn >= 0 && !cursor.isNull(presentationColumn)) {
+            callNumberPresentation(cursor.getInt(presentationColumn))
+        } else null
+        val phone = if (presentation == "private" || presentation == "unknown") "" else rawPhone
+        val contact = contactForPhone(lookup, rawPhone)
+        val cachedName = if (cachedNameColumn >= 0 && !cursor.isNull(cachedNameColumn)) {
+            cursor.getString(cachedNameColumn)?.trim()?.takeIf { it.isNotBlank() }
+        } else null
+        val contactName = contact?.second ?: cachedName ?: phone
+        val accountId = if (accountColumn >= 0 && !cursor.isNull(accountColumn)) cursor.getString(accountColumn) else null
+        val sim = resolveSim(context, accountId, subscriptions)
+        val call = JSONObject()
+            .put("id", cursor.getString(idColumn))
+            .put("contactName", contactName)
+            .put("phone", phone)
+            .put("date", dateSinceReference(cursor.getLong(dateColumn)))
+            .put("direction", callDirection(cursor.getInt(typeColumn)))
+            .put("duration", cursor.getInt(durationColumn).coerceAtLeast(0))
+            .put("isDemo", false)
+        if (presentation != null) call.put("numberPresentation", presentation)
+        if (sim != null) {
+            call.put("simID", sim.first)
+            if (sim.second.isNotBlank()) call.put("simName", sim.second)
+        }
+        return call
+    }
+
+    private fun queryCallsJson(context: Context, selection: String?, args: Array<String>?, limit: Int): JSONArray {
         val result = JSONArray()
         if (context.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
         val lookup = contactLookup(context)
-        val projection = arrayOf("_id", "number", "date", "type", "duration")
-        context.contentResolver.query(android.provider.CallLog.Calls.CONTENT_URI, projection, null, null, "date DESC")?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow("_id")
-            val phoneColumn = cursor.getColumnIndexOrThrow("number")
-            val dateColumn = cursor.getColumnIndexOrThrow("date")
-            val typeColumn = cursor.getColumnIndexOrThrow("type")
-            val durationColumn = cursor.getColumnIndexOrThrow("duration")
-            while (cursor.moveToNext() && result.length() < 100) {
-                val phone = cursor.getString(phoneColumn)?.takeIf { it.isNotBlank() } ?: "Unknown"
-                val type = cursor.getInt(typeColumn)
-                val direction = when (type) {
-                    android.provider.CallLog.Calls.INCOMING_TYPE -> "incoming"
-                    android.provider.CallLog.Calls.MISSED_TYPE, android.provider.CallLog.Calls.REJECTED_TYPE -> "missed"
-                    else -> "outgoing"
+        val subscriptions = simEntries(context)
+        val projection = arrayOf("_id", "number", "date", "type", "duration", "phone_account_id", "cached_name", "number_presentation")
+        try {
+            context.contentResolver.query(android.provider.CallLog.Calls.CONTENT_URI, projection, selection, args, "date DESC")?.use { cursor ->
+                while (cursor.moveToNext() && result.length() < limit) {
+                    result.put(callJsonFromCursor(context, cursor, lookup, subscriptions))
                 }
-                val contact = contactForPhone(lookup, phone)
-                result.put(JSONObject()
-                    .put("id", cursor.getString(idColumn))
-                    .put("contactName", contact?.second ?: phone)
-                    .put("phone", phone)
-                    .put("date", dateSinceReference(cursor.getLong(dateColumn)))
-                    .put("direction", direction)
-                    .put("duration", cursor.getInt(durationColumn))
-                    .put("isDemo", false))
             }
+        } catch (_: Exception) {
+            // A vendor provider that hides a call-log column must not make synced history look empty.
         }
         return result
     }
 
+    fun callsJson(context: Context): JSONArray = queryCallsJson(context, null, null, 500)
+
+    /// The newest call-log row written at or after [sinceMillis], or null when Android has not
+    /// written one (for example when the call-log permission is not granted).
+    fun latestCallJson(context: Context, sinceMillis: Long): JSONObject? {
+        val rows = queryCallsJson(context, "${android.provider.CallLog.Calls.DATE} >= ?", arrayOf(sinceMillis.toString()), 1)
+        return if (rows.length() > 0) rows.optJSONObject(0) else null
+    }
+
     fun simsJson(context: Context): JSONArray {
         val result = JSONArray()
-        if (context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
-        val manager = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as android.telephony.SubscriptionManager
-        val subscriptions = try { manager.activeSubscriptionInfoList.orEmpty() } catch (_: SecurityException) { emptyList() }
-        subscriptions.forEachIndexed { index, info ->
-            val label = info.displayName?.toString()?.takeIf { it.isNotBlank() } ?: "SIM ${index + 1}"
-            val lastDigits = info.number?.takeLast(4)?.let { "•••• $it" }
-            result.put(JSONObject().put("id", info.subscriptionId.toString()).put("name", label).put("number", lastDigits))
+        simEntries(context).forEach { entry ->
+            val item = JSONObject().put("id", entry.id).put("name", entry.name)
+            if (entry.number != null) item.put("number", entry.number)
+            result.put(item)
         }
         return result
     }
@@ -442,6 +552,7 @@ internal object BridgeProtocol {
             .put("sims", simsJson(context))
             .put("device", deviceStatusJson(context))
             .put("smsAccess", smsAccessJson(context))
+            .put("callAccess", callAccessJson(context))
         if (newerThanMillis != null) packet.put("incremental", true)
         return packet
     }
