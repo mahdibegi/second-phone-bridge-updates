@@ -8,7 +8,7 @@
   const strings = DATA.strings;
   const wifiCopy = window.PhoneBridgeWifiCopy || {};
   const shellCopy = window.PhoneBridgeShellCopy || {};
-  const SHELL_VERSION = "1.8.0";
+  const SHELL_VERSION = "1.8.1";
   const wifiApi = window.PhoneBridgeWifi;
   const appView = document.getElementById("app-view");
   const tabbar = document.getElementById("tabbar");

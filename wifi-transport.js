@@ -454,7 +454,16 @@
     attachChannel(channel) {
       this.channel = channel;
       channel.onopen = () => this.beginAuthentication();
-      channel.onmessage = (event) => this.handleMessage(event.data);
+      channel.onmessage = (event) => {
+        const data = event.data;
+        // WebCrypto decrypts asynchronously: queue packets so a burst of fragments is checked
+        // against sequence numbers one at a time instead of racing ahead of the last decrypt.
+        const run = () => {
+          if (this.channel !== channel) return undefined;
+          return this.handleMessage(data);
+        };
+        this.receiveQueue = this.receiveQueue.then(run, run).catch(function () {});
+      };
       channel.onerror = () => {
         const states = this.peer ? " (connection " + this.peer.connectionState + ", ICE " + this.peer.iceConnectionState + ")" : "";
         if (this.phase === "connected") this.fail("The direct Wi-Fi data channel failed" + states);
@@ -730,6 +739,7 @@
       this.androidAddresses = [];
       this.pairingToken = null;
       this.fragments.clear();
+      this.receiveQueue = Promise.resolve();
     }
 
     fail(message) {

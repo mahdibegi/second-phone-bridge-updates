@@ -464,3 +464,10 @@ test("call sync includes SIM and presentation details and only offers supported 
     }
   }
 });
+
+test("incoming Wi-Fi packets are decrypted one at a time so fragment bursts keep sequence order", () => {
+  const transport = read("wifi-transport.js");
+  assert.match(transport, /this\.receiveQueue = this\.receiveQueue\.then\(run, run\)\.catch/);
+  assert.match(transport, /if \(this\.channel !== channel\) return undefined;/);
+  assert.match(transport, /this\.receiveQueue = Promise\.resolve\(\);/);
+});
