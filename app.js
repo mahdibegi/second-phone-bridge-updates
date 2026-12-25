@@ -855,15 +855,16 @@
       if (call) {
         mergeLiveCall(call);
         render();
+        if (call.direction === "missed") showToast(t("missed") + " · " + personName(call));
       }
       return;
     }
     if (message.type === "call.result") {
       state.live.callControlPending = "";
-      if (message.ok === false && state.live.activeCall && message.action === "answer") {
-        state.live.activeCall.state = "ringing";
+      if (message.ok === false) {
+        if (state.live.activeCall && message.action === "answer") state.live.activeCall.state = "ringing";
+        showToast(message.detail || t("liveSendFailed"));
       }
-      showToast(message.detail || t("callRequested"));
       render();
       return;
     }
