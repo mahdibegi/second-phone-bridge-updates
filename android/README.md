@@ -52,21 +52,34 @@ the artifacts can be downloaded from the run without a Mac.
 
 ## Call audio
 
-Cellular call audio is relayed to the iPhone over the same encrypted Bluetooth link the rest of the
-bridge uses. What each phone allows differs, so the app measures it instead of claiming it works:
+Cellular call audio is relayed to the iPhone over a direct, encrypted channel between the two
+phones. When the phones are paired the Android app also opens a short-lived, local-only TCP
+server for audio and announces its address to the iPhone over the authenticated Bluetooth link
+(`audio.channel`). Every packet on that channel is sealed with the same AES-GCM session key the
+QR pairing agreed on, so an endpoint that cannot prove it holds the pairing key is dropped. No
+signaling or relay server ever carries call audio. When the Wi-Fi channel is not connected, the
+audio stays on the encrypted Bluetooth link, and the iPhone shows which path is actually live.
 
-| Capability | What happens |
-| --- | --- |
-| `twoWay` | The caller is heard on the iPhone and the iPhone microphone is played into the call. Requires a build holding `CAPTURE_AUDIO_OUTPUT`, which Android grants only to system-signed apps. |
-| `downlinkOnly` | The caller is heard on the iPhone; talking continues on the Android phone. This is what a normally installed app gets on phones whose call downlink is readable. |
-| `unsupported` | The phone does not share cellular call audio with apps. The call stays on the Android phone and the iPhone says so. |
+What each phone allows differs, so the app measures each direction instead of claiming it works:
 
-The probe opens the downlink source, reads one buffer and closes it. The result is reported to the
-iPhone as `call.audio_status` and shown in the iPhone's Settings under Call audio, together with the
-reason when audio cannot be relayed.
+| Direction | Capability | What happens |
+| --- | --- | --- |
+| Android → iPhone | `downlinkOnly` | The caller is heard on the iPhone. This is what a normally installed app gets on phones whose call downlink is readable; a privileged (optional, rooted) install lifts ROM restrictions. |
+| Android → iPhone | `unsupported` | The phone does not expose cellular call audio to apps. The call stays on the Android phone and the iPhone says so. |
+| iPhone → Android | `uplinkCapability: confirmed` | The tone test during a real call succeeded: the other side heard it, so the iPhone microphone may enter the call. Works on an ordinary, unrooted install. |
+| iPhone → Android | `uplinkCapability: unverified / rejected` | The test has not run, or the other side heard nothing. The microphone never enters the call and the iPhone shows the fallback: talk on the Android phone. |
 
-Audio frames are 8 kHz mono G.711 µ-law, 20 ms each, four frames per packet, sent as `call.audio`
-and played by `CallAudioEngine` on the iPhone. Microphone frames travel back as `call.audio.uplink`.
+`CAPTURE_AUDIO_OUTPUT` and a locally playing AudioTrack are never treated as proof that the
+uplink reaches the cellular call; only the confirmed tone test is. The probe opens the downlink
+source, reads one buffer and closes it. Results are reported to the iPhone as `call.audio_status`
+with `audioCapability` (downlink) and `uplinkCapability` (microphone) and shown in the iPhone's
+Settings under Call audio, together with the reason when audio cannot be relayed.
+
+Audio frames are 8 kHz mono G.711 µ-law, 20 ms each, four frames per packet, numbered with a
+monotonic sequence and sent as `call.audio` over the direct Wi-Fi channel (or Bluetooth while the
+channel is not up). They are played by `CallAudioEngine` on the iPhone behind a bounded jitter
+buffer, and the iPhone drops stale or duplicate batches by sequence number so a reconnect cannot
+replay old speech. Microphone frames travel back on the same channel as `call.audio.uplink`.
 Realtime frames are never queued behind a backlog: when the link is congested, stale frames are
 dropped rather than played late.
 
@@ -85,7 +98,8 @@ under a key derived with P-256 ECDH and HKDF-SHA256 from the QR-code pairing. Pa
 | `call.request` / `call.started` | iPhone → Android | Place a call on a chosen SIM |
 | `call.incoming` / `call.state` | Android → iPhone | Ringing, active, idle |
 | `call.answer` / `call.end` | iPhone → Android | Answer or hang up on the Android phone |
-| `call.audio` / `call.audio.uplink` | both | Relayed call audio |
+| `call.audio` / `call.audio.uplink` | both | Relayed call audio (direct Wi-Fi channel, sealed with the pairing key) |
+| `audio.channel` | Android → iPhone | The announced local audio endpoint over the paired Bluetooth link |
 | `call.audio_status` | Android → iPhone | Capability and diagnostic text |
 | `call.audio_feedback` | iPhone → Android | One-tap audio-quality report |
 | `error` | both | Human-readable failure |

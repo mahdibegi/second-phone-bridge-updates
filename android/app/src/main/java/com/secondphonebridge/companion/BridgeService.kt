@@ -194,7 +194,18 @@ class BridgePeripheral(private val service: BridgeService) {
     private var mtu = 23
     private lateinit var phoneToApp: BluetoothGattCharacteristic
     private lateinit var appToPhone: BluetoothGattCharacteristic
-    private val callAudio = CallAudioBridge(context) { packet -> sendSecure(packet) }
+    // The direct Wi-Fi audio channel: opened while paired, announced to the iPhone over this
+    // encrypted Bluetooth link, sealed with the same pairing session key. Audio prefers it.
+    private val audioLink = CallAudioWifiServer(
+        onPacket = { packet -> handleAudioLinkPacket(packet) },
+        onClientChange = { connected ->
+            service.updateStatus(
+                if (connected) "Call audio now travels over the direct Wi-Fi channel"
+                else "Call audio is back on the Bluetooth link"
+            )
+        }
+    )
+    private val callAudio = CallAudioBridge(context) { packet -> routeCallAudio(packet) }
     @Volatile private var activeCallNumber: String? = null
     private val maxRealtimeChunks = 40
     private val sendLock = Any()
@@ -242,6 +253,7 @@ class BridgePeripheral(private val service: BridgeService) {
 
     fun stop() {
         callAudio.stop()
+        audioLink.stop()
         try {
             adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
             advertised = false
@@ -262,13 +274,8 @@ class BridgePeripheral(private val service: BridgeService) {
     }
 
     fun checkCallAudio(onComplete: (String) -> Unit) {
-        callAudio.probe(onResult = { capability ->
-            val summary = when (capability) {
-                CallAudioBridge.Capability.TWO_WAY -> context.getString(R.string.audio_two_way)
-                CallAudioBridge.Capability.DOWNLINK_ONLY -> context.getString(R.string.audio_downlink)
-                CallAudioBridge.Capability.UNSUPPORTED -> context.getString(R.string.audio_unsupported)
-                CallAudioBridge.Capability.UNKNOWN -> context.getString(R.string.audio_unknown)
-            }
+        callAudio.probe(onResult = { _ ->
+            val summary = audioSummary()
             context.getSharedPreferences("bridge.ui", Context.MODE_PRIVATE)
                 .edit().putString("audioSummary", summary).apply()
             service.updateStatus(context.getString(R.string.audio_check_complete))
@@ -276,11 +283,32 @@ class BridgePeripheral(private val service: BridgeService) {
         }, force = true)
     }
 
-    private fun audioSummary(capability: CallAudioBridge.Capability): String = when (capability) {
-        CallAudioBridge.Capability.TWO_WAY -> context.getString(R.string.audio_two_way)
-        CallAudioBridge.Capability.DOWNLINK_ONLY -> context.getString(R.string.audio_downlink)
-        CallAudioBridge.Capability.UNSUPPORTED -> context.getString(R.string.audio_unsupported)
-        CallAudioBridge.Capability.UNKNOWN -> context.getString(R.string.audio_unknown)
+    /** Direction-specific summary: what this phone can hear, and what was proven for the voice. */
+    fun audioSummary(): String {
+        val downlink = when (callAudio.currentCapability()) {
+            CallAudioBridge.Capability.DOWNLINK_ONLY -> context.getString(R.string.audio_downlink)
+            CallAudioBridge.Capability.UNSUPPORTED -> context.getString(R.string.audio_unsupported)
+            CallAudioBridge.Capability.UNKNOWN -> context.getString(R.string.audio_unknown)
+        }
+        return downlink + " " + when (callAudio.currentUplinkCapability()) {
+            CallAudioBridge.UplinkCapability.CONFIRMED -> context.getString(R.string.audio_uplink_confirmed)
+            CallAudioBridge.UplinkCapability.UNVERIFIED -> context.getString(R.string.audio_uplink_unverified)
+            CallAudioBridge.UplinkCapability.REJECTED -> context.getString(R.string.audio_uplink_rejected)
+        }
+    }
+
+    /**
+     * The device-level uplink test: plays a tone into an active call. The user then confirms
+     * whether the other side heard it, and only that confirmation enables the microphone uplink.
+     */
+    fun startUplinkTest(onResult: (Boolean) -> Unit) {
+        callAudio.runUplinkToneTest(callActive = { activeCallNumber != null }, onDone = onResult)
+    }
+
+    fun recordUplinkResult(confirmed: Boolean) {
+        callAudio.recordUplinkResult(confirmed)
+        context.getSharedPreferences("bridge.ui", Context.MODE_PRIVATE)
+            .edit().putString("audioSummary", audioSummary()).apply()
     }
 
     fun sendIncomingCall(phone: String) {
@@ -289,7 +317,8 @@ class BridgePeripheral(private val service: BridgeService) {
             .put("type", "call.incoming")
             .put("phone", phone)
             .put("contactName", phone)
-            .put("audioCapability", callAudio.currentCapability().wire))
+            .put("audioCapability", callAudio.currentCapability().wire)
+            .put("uplinkCapability", callAudio.currentUplinkCapability().wire))
     }
 
     fun sendCallState(state: String) {
@@ -404,6 +433,11 @@ class BridgePeripheral(private val service: BridgeService) {
                 if (connectedDevice?.address == device.address) {
                     connectedDevice = null
                     sessionKey = null
+                    // The rotated key invalidates the audio channel; a new handshake restarts it.
+                    audioLink.stop()
+                    // No secure link means no authenticated path for the audio: stop and flush
+                    // immediately instead of capturing into a dead connection.
+                    callAudio.stop()
                     incomingFiles.clear()
                     writeBuffer.clear()
                     notificationQueue.clear()
@@ -485,9 +519,18 @@ class BridgePeripheral(private val service: BridgeService) {
             remotePublicKey = remoteKey
             sendPlain(JSONObject().put("type", "hello.ack").put("pairingID", identity.pairingId).put("publicKey", identity.publicKeyBase64))
             sendSecure(JSONObject().put("type", "secure.ready"))
-            callAudio.probe { capability ->
+            // A fresh session key restarts the Wi-Fi audio channel with the new key and the
+            // address is announced again, so a reconnecting iPhone always gets a live endpoint.
+            sessionKey?.let { audioKey ->
+                audioLink.start(audioKey)
+                announceAudioChannel()
+            }
+            // A link that returned during a live call restarts the capture that the disconnect
+            // stopped, so the relayed audio resumes on its own.
+            if (activeCallNumber != null) callAudio.start { activeCallNumber != null }
+            callAudio.probe { _ ->
                 context.getSharedPreferences("bridge.ui", Context.MODE_PRIVATE)
-                    .edit().putString("audioSummary", audioSummary(capability)).apply()
+                    .edit().putString("audioSummary", audioSummary()).apply()
                 service.updateStatus(context.getString(R.string.audio_check_complete))
             }
             service.updateStatus("Secure connection established")
@@ -697,9 +740,10 @@ class BridgePeripheral(private val service: BridgeService) {
                 .put("contactName", packet.optString("contactName", phone))
                 .put("simID", packet.optString("simID"))
                 .put("audioCapability", capability.wire)
+                .put("uplinkCapability", callAudio.currentUplinkCapability().wire)
                 .put("detail", when (capability) {
                     CallAudioBridge.Capability.UNSUPPORTED -> "Call started on Android; this phone cannot share call audio"
-                    else -> "Call started on Android; call audio is relayed to the iPhone"
+                    else -> "Call started on Android; caller audio is relayed to the iPhone, and your voice enters the call only if the tone test confirmed it"
                 }))
         } catch (error: Exception) {
             sendSecure(JSONObject().put("type", "error").put("detail", error.localizedMessage ?: "Could not place call"))
@@ -708,6 +752,31 @@ class BridgePeripheral(private val service: BridgeService) {
 
     private fun sendPlain(packet: JSONObject) {
         enqueueNotification(BridgeProtocol.frame(packet))
+    }
+
+    /** Announces the direct Wi-Fi audio channel to the iPhone over the authenticated Bluetooth link. */
+    private fun announceAudioChannel() {
+        if (!audioLink.isRunning()) return
+        val host = CallAudioWifiServer.wifiAddress()?.hostAddress ?: return
+        sendSecure(JSONObject()
+            .put("type", "audio.channel")
+            .put("host", host)
+            .put("port", audioLink.localPort()))
+    }
+
+    private fun routeCallAudio(packet: JSONObject) {
+        // Audio prefers the direct Wi-Fi channel; the encrypted Bluetooth link stays the
+        // fallback when the phones are not on the same Wi-Fi, and the iPhone shows which
+        // path is actually live instead of guessing.
+        if (audioLink.hasClient() && audioLink.sendAudio(packet)) return
+        sendSecure(packet)
+    }
+
+    private fun handleAudioLinkPacket(packet: JSONObject) {
+        when (packet.optString("type")) {
+            "call.audio.uplink" -> callAudio.playUplink(packet.optString("audio"))
+            "call.audio_feedback" -> service.updateStatus("Call audio feedback received")
+        }
     }
 
     private fun sendSecure(packet: JSONObject) {

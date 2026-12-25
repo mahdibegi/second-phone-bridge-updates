@@ -17,13 +17,17 @@ import kotlin.concurrent.thread
 /**
  * Relays live cellular call audio to the paired iPhone.
  *
- * Android only lets an app read another app's cellular call when the device permits it, so the
- * capability is probed once, on a worker thread, instead of being assumed:
- *  - a device that opens a call downlink capture is [Capability.DOWNLINK_ONLY]: the caller is
- *    heard on the iPhone and talking stays on this phone;
- *  - a build that also holds CAPTURE_AUDIO_OUTPUT (system-signed only) is [Capability.TWO_WAY]:
- *    the iPhone microphone is played back into the call;
- *  - everything else is [Capability.UNSUPPORTED], and the iPhone says so instead of pretending.
+ * The two directions are measured separately, because Android treats them differently:
+ *  - **Downlink** (the caller's voice, Android → iPhone): Android only lets an app read another
+ *    app's cellular call when the device permits it, so the capability is probed once, on a
+ *    worker thread, instead of being assumed. A device that opens a call-downlink capture is
+ *    [Capability.DOWNLINK_ONLY]; everything else is [Capability.UNSUPPORTED].
+ *  - **Uplink** (the iPhone microphone, iPhone → Android call): an ordinary, unrooted build can
+ *    play into the voice-communication stream during a call, but a generic AudioTrack playing
+ *    locally is *not* proof that the ROM routes it into the cellular call. The uplink therefore
+ *    counts as available only after a real device-level test — a tone played into an active
+ *    call that the other side confirms hearing — succeeds. Until then the iPhone is told to
+ *    keep the conversation on this phone.
  *
  * Frames are 8 kHz mono G.711 µ-law, 160 bytes per 20 ms, the format the iPhone decodes.
  */
@@ -33,13 +37,20 @@ class CallAudioBridge(
 ) {
     enum class Capability(val wire: String) {
         UNKNOWN("unknown"),
-        TWO_WAY("twoWay"),
         DOWNLINK_ONLY("downlinkOnly"),
         UNSUPPORTED("unsupported")
     }
 
+    /** Whether playing the iPhone microphone into a real call was actually verified here. */
+    enum class UplinkCapability(val wire: String) {
+        UNVERIFIED("unverified"),
+        CONFIRMED("confirmed"),
+        REJECTED("rejected")
+    }
+
     private val sampleRate = 8000
     private val frameSamples = 160
+    private val uplinkPreferences = context.getSharedPreferences("bridge.audio", Context.MODE_PRIVATE)
 
     /// Four 20 ms frames per packet keeps the packets small enough for one encrypted Bluetooth
     /// notification at the default 23-byte MTU while still being sent 20 times a second.
@@ -49,6 +60,8 @@ class CallAudioBridge(
     @Volatile private var captureSource = 0
     private val capturing = AtomicBoolean(false)
     private val probing = AtomicBoolean(false)
+    /** Monotonic frame-batch counter so the iPhone can drop stale or replayed audio. */
+    private val sequence = java.util.concurrent.atomic.AtomicLong()
 
     private var uplinkTrack: AudioTrack? = null
     private var uplinkUnavailable = false
@@ -57,6 +70,16 @@ class CallAudioBridge(
     private val pendingProbeCallbacks = mutableListOf<(Capability) -> Unit>()
 
     fun currentCapability(): Capability = capability
+
+    /** The stored, device-verified uplink result for this phone. */
+    fun currentUplinkCapability(): UplinkCapability {
+        val stored = uplinkPreferences.getString("uplinkCapability", UplinkCapability.UNVERIFIED.wire)
+        return UplinkCapability.values().firstOrNull { it.wire == stored } ?: UplinkCapability.UNVERIFIED
+    }
+
+    private fun storeUplinkCapability(value: UplinkCapability) {
+        uplinkPreferences.edit().putString("uplinkCapability", value.wire).apply()
+    }
 
     /** Probes the device once, safely fan-outs the result, and can be requested from the UI thread. */
     fun probe(force: Boolean = false, onResult: ((Capability) -> Unit)? = null) {
@@ -81,11 +104,10 @@ class CallAudioBridge(
         if (!shouldStartProbe) return
         thread(name = "spb-call-audio-probe", isDaemon = true) {
             val source = findCaptureSource()
-            val result = when {
-                source == 0 -> Capability.UNSUPPORTED
-                hasSystemAudioAccess() -> Capability.TWO_WAY
-                else -> Capability.DOWNLINK_ONLY
-            }
+            // Only the downlink capture is probed here. Holding CAPTURE_AUDIO_OUTPUT says
+            // nothing about whether playback reaches the cellular uplink, so it is never
+            // treated as a capability on its own; the uplink needs the tone test.
+            val result = if (source == 0) Capability.UNSUPPORTED else Capability.DOWNLINK_ONLY
             captureSource = source
             val callbacks = synchronized(probeLock) {
                 capability = result
@@ -100,6 +122,7 @@ class CallAudioBridge(
     fun statusPacket(): JSONObject = JSONObject()
         .put("type", "call.audio_status")
         .put("audioCapability", capability.wire)
+        .put("uplinkCapability", currentUplinkCapability().wire)
         .put("detail", diagnostic())
 
     /**
@@ -117,11 +140,7 @@ class CallAudioBridge(
         thread(name = "spb-call-audio", isDaemon = true) {
             if (captureSource == 0) {
                 captureSource = findCaptureSource()
-                capability = when {
-                    captureSource == 0 -> Capability.UNSUPPORTED
-                    hasSystemAudioAccess() -> Capability.TWO_WAY
-                    else -> Capability.DOWNLINK_ONLY
-                }
+                capability = if (captureSource == 0) Capability.UNSUPPORTED else Capability.DOWNLINK_ONLY
             }
             val recorder = openRecorder()
             if (recorder == null) {
@@ -150,31 +169,84 @@ class CallAudioBridge(
         } catch (_: Exception) {
         }
         stopUplink()
-        emit(JSONObject()
-            .put("type", "call.audio_status")
-            .put("audioCapability", capability.wire)
-            .put("detail", "ended"))
+        emit(statusPacket().put("detail", "ended"))
     }
 
-    /** Plays a microphone frame from the iPhone into the call, when the device allows it. */
+    /**
+     * Plays a microphone frame from the iPhone into the call — but only when a real device test
+     * confirmed that this ROM actually routes voice-communication playback into the cellular
+     * call. Until then, or after a failed test, the iPhone is told to keep talking on Android.
+     */
     fun playUplink(encoded: String) {
-        if (capability != Capability.TWO_WAY) {
+        if (currentUplinkCapability() != UplinkCapability.CONFIRMED) {
             if (!uplinkUnavailable) {
                 uplinkUnavailable = true
                 emit(JSONObject()
                     .put("type", "call.audio_status")
                     .put("audioCapability", capability.wire)
-                    .put("detail", "This Android phone cannot put your voice into the call; talk on the Android phone"))
+                    .put("uplinkCapability", currentUplinkCapability().wire)
+                    .put("detail", uplinkDiagnostic()))
             }
             return
         }
         val samples = BridgeProtocol.mulawDecode(Base64.decode(encoded, Base64.NO_WRAP))
-        val track = uplinkTrack ?: openUplinkTrack() ?: return
+        val track = uplinkTrack ?: openUplinkTrack()?.also { uplinkTrack = it } ?: return
         try {
             track.write(samples, 0, samples.size)
         } catch (_: Exception) {
             stopUplink()
         }
+    }
+
+    /**
+     * The device-level uplink test. Plays a short tone into the voice-communication stream
+     * during a real, active call; whether the other side actually heard it is decided by the
+     * user in [recordUplinkResult]. No privileged permission and no root are involved.
+     */
+    fun runUplinkToneTest(callActive: () -> Boolean, onDone: (Boolean) -> Unit) {
+        if (context.checkSelfPermission(android.Manifest.permission.MODIFY_AUDIO_SETTINGS) != PackageManager.PERMISSION_GRANTED &&
+            context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            onDone(false)
+            return
+        }
+        thread(name = "spb-uplink-tone-test", isDaemon = true) {
+            if (!callActive()) {
+                onDone(false)
+                return@thread
+            }
+            val track = openUplinkTrack()
+            if (track == null) {
+                onDone(false)
+                return@thread
+            }
+            try {
+                // Two seconds of 440 Hz at the relayed sample rate, loud enough to hear.
+                val toneSamples = ShortArray(sampleRate * 2)
+                for (index in toneSamples.indices) {
+                    val angle = 2.0 * Math.PI * 440.0 * index / sampleRate
+                    toneSamples[index] = (Math.sin(angle) * 9000).toInt().toShort()
+                }
+                track.write(toneSamples, 0, toneSamples.size)
+                onDone(true)
+            } catch (_: Exception) {
+                onDone(false)
+            } finally {
+                stopUplinkTrack(track)
+            }
+        }
+    }
+
+    /** Stores what the device test proved and reports it to the paired iPhone immediately. */
+    fun recordUplinkResult(confirmed: Boolean) {
+        storeUplinkCapability(if (confirmed) UplinkCapability.CONFIRMED else UplinkCapability.REJECTED)
+        uplinkUnavailable = false
+        emit(statusPacket())
+    }
+
+    private fun uplinkDiagnostic(): String = when (currentUplinkCapability()) {
+        UplinkCapability.CONFIRMED -> "Your voice from the iPhone can enter calls on this phone"
+        UplinkCapability.UNVERIFIED -> "Whether the iPhone microphone can enter calls is unknown here; talk on the Android phone"
+        UplinkCapability.REJECTED -> "This phone does not put the iPhone microphone into the call; talk on the Android phone"
     }
 
     private fun captureLoop(recorder: AudioRecord, callActive: () -> Boolean) {
@@ -194,15 +266,13 @@ class CallAudioBridge(
             if (batch.size >= batchSize) {
                 emit(JSONObject()
                     .put("type", "call.audio")
+                    .put("audioSequence", sequence.incrementAndGet())
                     .put("audio", Base64.encodeToString(batch, Base64.NO_WRAP)))
                 batch = ByteArray(0)
             }
         }
         capturing.set(false)
-        emit(JSONObject()
-            .put("type", "call.audio_status")
-            .put("audioCapability", capability.wire)
-            .put("detail", "ended"))
+        emit(statusPacket().put("detail", "ended"))
     }
 
     private fun openRecorder(): AudioRecord? {
@@ -267,7 +337,6 @@ class CallAudioBridge(
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             track.play()
-            uplinkTrack = track
             track
         } catch (_: Exception) {
             null
@@ -277,11 +346,22 @@ class CallAudioBridge(
     private fun stopUplink() {
         val track = uplinkTrack
         uplinkTrack = null
+        stopUplinkTrack(track)
+    }
+
+    /** Flushes what is queued and releases the track immediately: nothing is played after this. */
+    private fun stopUplinkTrack(track: AudioTrack?) {
+        if (track == null) return
         try {
-            track?.stop()
+            track.flush()
         } catch (_: Exception) {
         } finally {
-            track?.release()
+            try {
+                track.stop()
+            } catch (_: Exception) {
+            } finally {
+                track.release()
+            }
         }
     }
 
@@ -308,13 +388,9 @@ class CallAudioBridge(
         return 0
     }
 
-    private fun hasSystemAudioAccess(): Boolean =
-        context.checkSelfPermission("android.permission.CAPTURE_AUDIO_OUTPUT") == PackageManager.PERMISSION_GRANTED
-
     private fun diagnostic(): String = when (capability) {
-        Capability.UNKNOWN -> "Checking how this phone can share call audio"
-        Capability.TWO_WAY -> "Call audio is relayed both ways"
-        Capability.DOWNLINK_ONLY -> "You hear the caller on the iPhone; talk on the Android phone"
+        Capability.UNKNOWN -> "Checking how this phone can share call audio. " + uplinkDiagnostic()
+        Capability.DOWNLINK_ONLY -> "You hear the caller on the iPhone. " + uplinkDiagnostic()
         Capability.UNSUPPORTED -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             "This Android phone does not share cellular call audio with apps, so calls stay on the Android phone"
         } else {

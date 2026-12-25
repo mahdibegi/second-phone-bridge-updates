@@ -1,10 +1,24 @@
 # Two-way cellular call audio on a rooted device (privileged install)
 
-This is the **only** way an ordinary (non-platform-signed) build of the companion can hold
-`android.permission.CAPTURE_AUDIO_OUTPUT` and relay both call directions:
+**This install is optional.** The companion runs completely on an ordinary, unrooted phone:
+pairing, contacts, SMS, calls, files and the microphone-into-call test all work without any
+privileged permission. Rooting is only ever needed for **downlink** capture — reading the
+caller's voice out of the cellular call — on ROMs that forbid it to ordinary apps.
 
-- downlink: the caller's voice, captured on Android, streamed to the iPhone (8 kHz G.711 µ-law);
-- uplink: the iPhone microphone, played back into the cellular call.
+The two audio directions have different requirements:
+
+- **Downlink (Android → iPhone):** capturing another app's cellular call needs
+  `android.permission.CAPTURE_AUDIO_OUTPUT`, a `signature|privileged` permission Android grants
+  only to a platform-signed or privileged-whitelisted install. Without it, the probe reports
+  `downlinkOnly` or `unsupported` and the iPhone shows the fallback. This is the only part that
+  can need a rooted (Magisk/KernelSU) privileged install.
+- **Uplink (iPhone microphone → Android call):** an ordinary build can already attempt this,
+  because playing into the voice-communication stream needs no privileged permission. But a
+  locally playing AudioTrack proves nothing, so the companion ships a device-level test: during
+  a real call it plays a short tone, the user confirms what the other side heard, and only a
+  confirmed result enables the iPhone microphone. No root is required for the test or the uplink.
+
+The rest of this file describes the optional privileged install for downlink capture.
 
 `CAPTURE_AUDIO_OUTPUT` is a `signature|privileged` permission. Android refuses to grant it at
 runtime — `pm grant` answers "Not a changeable permission type", Developer options and
@@ -21,7 +35,9 @@ The committed files make that install possible on a rooted (Magisk/KernelSU) dev
   Magisk module zip (systemless overlay: no direct `/system` remount needed).
 
 No app code changes are needed: the existing probe detects the privileged grant at runtime and
-reports `twoWay`; the iPhone then enables the microphone uplink automatically.
+reports readable downlink capture; the iPhone then streams the caller to the earpiece. The
+microphone uplink does not depend on this install at all — it is gated by the tone test, which
+runs on any install.
 
 ## What this requires, honestly
 
@@ -51,8 +67,9 @@ you are willing to take that risk on.
 5. Uninstall the ordinary companion first if it is installed (the priv-app replaces it; keeping
    both causes package conflicts).
 6. After reboot, pair the iPhone again. The audio check in **Settings → Call controls and audio**
-   should now report two-way; the PWA/native app shows "two-way call audio" and the iPhone
-   microphone button works during calls.
+   should now report readable caller audio; the iPhone then plays the caller during calls. The
+   separate **Test voice into the call** card on the same screen decides the microphone uplink,
+   and works the same on an unrooted install.
 
 ### Without a PC: the release channel ships a ready module
 

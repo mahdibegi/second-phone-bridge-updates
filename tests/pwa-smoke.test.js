@@ -145,6 +145,42 @@ test("the shell reports connectivity, install mode and updates truthfully", () =
   assert.ok(app.indexOf("shell.updateReady = true") < app.indexOf('addEventListener("controllerchange"'), "an update is offered before it is applied");
 });
 
+test("the microphone uplink needs a device-level confirmation, never a permission flag", () => {
+  const companion = path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
+  const bridge = read(path.join(companion, "CallAudioBridge.kt"));
+  // CAPTURE_AUDIO_OUTPUT and a locally playing AudioTrack are not proof of uplink injection:
+  // the permission is never checked and no privileged state is ever used as a capability.
+  assert.doesNotMatch(bridge, /checkSelfPermission\("android\.permission\.CAPTURE_AUDIO_OUTPUT"\)/);
+  assert.doesNotMatch(bridge, /TWO_WAY/);
+  // The uplink gate reads the stored, device-verified result, and the test is a real tone
+  // played into an active call with the user confirming what the other side heard.
+  assert.match(bridge, /currentUplinkCapability\(\) != UplinkCapability\.CONFIRMED/);
+  assert.match(bridge, /fun runUplinkToneTest/);
+  assert.match(bridge, /fun recordUplinkResult/);
+  assert.match(bridge, /USAGE_VOICE_COMMUNICATION/);
+  // The status reports both directions separately on the wire.
+  assert.match(bridge, /put\("uplinkCapability"/);
+  const service = read(path.join(companion, "BridgeService.kt"));
+  assert.match(service, /fun startUplinkTest/);
+  const activity = read(path.join(companion, "MainActivity.kt"));
+  assert.match(activity, /R\.string\.audio_uplink_question/);
+  const models = read("ios/Second Phone Bridge/BridgeModels.swift");
+  assert.match(models, /callAudioCapability == \.twoWay \|\| callAudioUplink\.verified/);
+  const engine = read("ios/Second Phone Bridge/CallAudioEngine.swift");
+  assert.match(engine, /microphoneUplinkEnabled/);
+  assert.match(engine, /func stopMicrophone/);
+});
+
+test("the Android companion runs fully without a privileged install", () => {
+  const docs = read("android/PRIVILEGED-AUDIO.md");
+  assert.match(docs, /optional/i);
+  assert.match(docs, /without a rooted|unrooted|no longer required|not required/i);
+  const activity = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "MainActivity.kt"));
+  // The uplink tone test must not require root or a privileged build to run.
+  assert.match(activity, /startUplinkTest/);
+  assert.doesNotMatch(activity, /"su"|Runtime\.getRuntime\(\)\.exec/);
+});
+
 test("the offline shell waits for the user before replacing the running version", () => {
   const worker = read("sw.js");
   const install = worker.slice(worker.indexOf('addEventListener("install"'), worker.indexOf('addEventListener("activate"'));

@@ -294,6 +294,7 @@ class MainActivity : Activity() {
         content.addView(tiles)
         addGap(content, 12)
         content.addView(callAudioCard())
+        content.addView(uplinkTestCard())
         addGap(content, 14)
         content.addView(privacyCard())
         val recentFiles = receivedFiles().take(4)
@@ -793,6 +794,77 @@ class MainActivity : Activity() {
         card.addView(label(body, 12f, mutedColor))
         addGap(card, 12)
         return card
+    }
+
+    /** Card that runs the device-level uplink tone test; no root or privileged install needed. */
+    private fun uplinkTestCard(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(surfaceColor, dp(22), lineColor)
+            setOnClickListener { startUplinkTest() }
+        }
+        val icon = TextView(this).apply {
+            text = "🎙"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(accentColor)
+            background = rounded(if (darkMode) Color.rgb(57, 48, 91) else Color.rgb(240, 236, 255), dp(24))
+        }
+        card.addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+        labels.addView(label(getString(R.string.audio_uplink_title), 15f, textColor, true))
+        val service = BridgeService.current
+        val summary = service?.bridge?.audioSummary() ?: getString(R.string.audio_uplink_unverified)
+        labels.addView(label(summary, 12f, mutedColor))
+        card.addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(label("›", 24f, mutedColor))
+        return card
+    }
+
+    private fun startUplinkTest() {
+        val service = BridgeService.current
+        if (service == null) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.audio_uplink_title)
+                .setMessage(R.string.audio_check_needs_bridge)
+                .setPositiveButton(R.string.ok, null)
+                .show()
+            return
+        }
+        Toast.makeText(this, R.string.audio_uplink_testing, Toast.LENGTH_SHORT).show()
+        service.bridge.startUplinkTest { played ->
+            runOnUiThread {
+                if (!played) {
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.audio_uplink_title)
+                        .setMessage(R.string.audio_uplink_needs_call)
+                        .setPositiveButton(R.string.ok, null)
+                        .show()
+                    return@runOnUiThread
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.audio_uplink_title)
+                    .setMessage(R.string.audio_uplink_question)
+                    .setPositiveButton(R.string.audio_uplink_heard) { _, _ -> recordUplinkResult(confirmed = true) }
+                    .setNegativeButton(R.string.audio_uplink_not_heard) { _, _ -> recordUplinkResult(confirmed = false) }
+                    .setCancelable(false)
+                    .show()
+            }
+        }
+    }
+
+    private fun recordUplinkResult(confirmed: Boolean) {
+        val service = BridgeService.current ?: return
+        service.bridge.recordUplinkResult(confirmed)
+        uiPreferences.edit().putString("audioSummary", service.bridge.audioSummary()).apply()
+        renderContent()
+        Toast.makeText(
+            this,
+            if (confirmed) R.string.audio_uplink_confirmed else R.string.audio_uplink_rejected,
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private fun checkCallAudio() {
