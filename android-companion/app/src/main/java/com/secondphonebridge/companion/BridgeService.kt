@@ -250,12 +250,15 @@ class BridgePeripheral(private val service: BridgeService) {
         } catch (_: SecurityException) { }
     }
 
-    fun sendIncomingSms(phone: String, text: String) {
-        sendSecure(JSONObject()
+    fun sendIncomingSms(phone: String, text: String, messageID: String? = null, dateMillis: Long = System.currentTimeMillis(), read: Boolean? = null) {
+        val packet = JSONObject()
             .put("type", "sms.received")
             .put("phone", phone)
             .put("text", text)
-            .put("date", BridgeProtocol.dateSinceReference(System.currentTimeMillis())))
+            .put("date", BridgeProtocol.dateSinceReference(dateMillis))
+        if (!messageID.isNullOrBlank()) packet.put("messageID", messageID)
+        if (read != null) packet.put("read", read)
+        sendSecure(packet)
     }
 
     fun checkCallAudio(onComplete: (String) -> Unit) {

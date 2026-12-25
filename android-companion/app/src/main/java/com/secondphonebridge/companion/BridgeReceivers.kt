@@ -21,9 +21,11 @@ class SmsReceiver : BroadcastReceiver() {
         if (messages.isEmpty()) return
         val phone = messages.firstOrNull()?.originatingAddress ?: return
         val body = messages.joinToString(separator = "") { it.messageBody.orEmpty() }
+        val timestamp = messages.firstOrNull()?.timestampMillis?.takeIf { it > 0 } ?: System.currentTimeMillis()
+        val incoming = BridgeProtocol.resolveIncomingSms(context, phone, body, timestamp)
         val service = BridgeService.current
-        service?.bridge?.sendIncomingSms(phone, body)
-        service?.wifi?.sendIncomingSms(phone, body)
+        service?.bridge?.sendIncomingSms(phone, body, incoming.messageID, incoming.dateMillis, incoming.read)
+        service?.wifi?.sendIncomingSms(phone, body, incoming.messageID, incoming.dateMillis, incoming.read)
     }
 }
 

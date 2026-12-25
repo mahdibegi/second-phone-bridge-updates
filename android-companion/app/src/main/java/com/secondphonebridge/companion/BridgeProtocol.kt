@@ -179,6 +179,66 @@ internal object BridgeProtocol {
         var simID: String = ""
     )
 
+    internal data class IncomingSms(val messageID: String, val dateMillis: Long, val read: Boolean?)
+
+    /// Delivery state from the SMS provider's status column; null when Android has none.
+    fun deliveryState(status: Int): String? = when (status) {
+        0 -> "complete"
+        64 -> "pending"
+        128 -> "failed"
+        else -> null
+    }
+
+    /// Deterministic identity for an incoming SMS that could not be matched to its inbox row.
+    fun incomingFallbackId(phone: String, timestampMillis: Long, body: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("${normalizeNumber(phone)}|$timestampMillis|$body".toByteArray(Charsets.UTF_8))
+        return "rx-$timestampMillis-" + digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    /// Stable identity, real timestamp and read flag for a received SMS. Prefers the SMS
+    /// provider row (same _id the synced conversation carries) when READ_SMS is granted.
+    fun resolveIncomingSms(context: Context, phone: String, body: String, timestampMillis: Long): IncomingSms {
+        val millis = if (timestampMillis > 0) timestampMillis else System.currentTimeMillis()
+        if (context.checkSelfPermission(android.Manifest.permission.READ_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            try {
+                val selection = "${android.provider.Telephony.Sms.DATE} BETWEEN ? AND ?"
+                val args = arrayOf((millis - 15_000).toString(), (millis + 15_000).toString())
+                context.contentResolver.query(
+                    android.provider.Telephony.Sms.CONTENT_URI,
+                    arrayOf("_id", "address", "body", "date", "read"),
+                    selection,
+                    args,
+                    "date DESC"
+                )?.use { cursor ->
+                    val idColumn = cursor.getColumnIndexOrThrow("_id")
+                    val addressColumn = cursor.getColumnIndexOrThrow("address")
+                    val bodyColumn = cursor.getColumnIndexOrThrow("body")
+                    val dateColumn = cursor.getColumnIndexOrThrow("date")
+                    val readColumn = cursor.getColumnIndex("read")
+                    val wantedDigits = normalizeNumber(phone)
+                    while (cursor.moveToNext()) {
+                        val address = normalizeNumber(cursor.getString(addressColumn) ?: "")
+                        if (address != wantedDigits || cursor.getString(bodyColumn) != body) continue
+                        return IncomingSms(
+                            cursor.getLong(idColumn).toString(),
+                            cursor.getLong(dateColumn),
+                            if (readColumn >= 0) cursor.getInt(readColumn) != 0 else null
+                        )
+                    }
+                }
+            } catch (_: Exception) { }
+        }
+        return IncomingSms(incomingFallbackId(phone, millis, body), millis, null)
+    }
+
+    /// Reports which SMS permissions Android has actually granted, so the PWA can explain
+    /// what is and is not synchronized instead of guessing.
+    fun smsAccessJson(context: Context): JSONObject = JSONObject()
+        .put("read", context.checkSelfPermission(android.Manifest.permission.READ_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        .put("receive", context.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        .put("send", context.checkSelfPermission(android.Manifest.permission.SEND_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+
     private fun contactsSnapshot(context: Context): List<ContactRow> {
         val result = ArrayList<ContactRow>()
         if (context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
@@ -252,11 +312,11 @@ internal object BridgeProtocol {
         return result
     }
 
-    fun conversationsJson(context: Context): JSONArray {
+    fun conversationsJson(context: Context, newerThanMillis: Long? = null): JSONArray {
         val result = JSONArray()
         if (context.checkSelfPermission(android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return result
         val groups = linkedMapOf<String, ThreadGroup>()
-        val projection = arrayOf("_id", "address", "body", "date", "type", "sub_id")
+        val projection = arrayOf("_id", "address", "body", "date", "type", "sub_id", "read", "status")
         var added = 0
         context.contentResolver.query(android.provider.Telephony.Sms.CONTENT_URI, projection, null, null, "date DESC")?.use { cursor ->
             val idColumn = cursor.getColumnIndexOrThrow("_id")
@@ -265,27 +325,38 @@ internal object BridgeProtocol {
             val dateColumn = cursor.getColumnIndexOrThrow("date")
             val typeColumn = cursor.getColumnIndexOrThrow("type")
             val subscriptionColumn = cursor.getColumnIndex("sub_id")
+            val readColumn = cursor.getColumnIndex("read")
+            val statusColumn = cursor.getColumnIndex("status")
             while (cursor.moveToNext() && added < 5000) {
                 val rawPhone = cursor.getString(addressColumn)?.trim().orEmpty()
                 val body = cursor.getString(bodyColumn) ?: continue
                 if (rawPhone.isEmpty()) continue
+                val date = cursor.getLong(dateColumn)
+                if (newerThanMillis != null && date <= newerThanMillis) continue
                 val key = normalizeNumber(rawPhone).ifEmpty { rawPhone }
                 val group = groups[key]
                 if (group == null && groups.size >= 200) continue
                 val target = group ?: ThreadGroup(rawPhone, mutableListOf()).also { groups[key] = it }
-                if (target.simID.isBlank() && subscriptionColumn >= 0 && !cursor.isNull(subscriptionColumn)) {
-                    target.simID = cursor.getInt(subscriptionColumn).toString()
-                }
                 if (target.messages.size >= 100) continue
                 val type = cursor.getInt(typeColumn)
                 val outgoing = type == android.provider.Telephony.Sms.MESSAGE_TYPE_SENT ||
                     type == android.provider.Telephony.Sms.MESSAGE_TYPE_OUTBOX
-                target.messages.add(JSONObject()
+                val message = JSONObject()
                     .put("id", cursor.getLong(idColumn).toString())
                     .put("text", body)
-                    .put("date", dateSinceReference(cursor.getLong(dateColumn)))
+                    .put("date", dateSinceReference(date))
                     .put("isOutgoing", outgoing)
-                    .put("isDemo", false))
+                    .put("isDemo", false)
+                // Read state and delivery reports exist only when the SMS provider has them.
+                if (readColumn >= 0 && !cursor.isNull(readColumn)) message.put("read", cursor.getInt(readColumn) != 0)
+                if (statusColumn >= 0 && !cursor.isNull(statusColumn)) {
+                    deliveryState(cursor.getInt(statusColumn))?.let { message.put("delivery", it) }
+                }
+                if (target.simID.isBlank()) {
+                    val subscriptionId = if (subscriptionColumn >= 0 && !cursor.isNull(subscriptionColumn)) cursor.getInt(subscriptionColumn) else -1
+                    if (subscriptionId >= 0) target.simID = subscriptionId.toString()
+                }
+                target.messages.add(message)
                 added++
             }
         }
@@ -293,7 +364,9 @@ internal object BridgeProtocol {
         groups.forEach { (key, group) ->
             val contact = contactForPhone(lookup, group.phone)
             val ordered = JSONArray()
-            group.messages.sortedBy { it.getDouble("date") }.forEach { ordered.put(it) }
+            group.messages.sortedWith(
+                compareBy<JSONObject> { it.optDouble("date") }.thenBy { it.optString("id").toLongOrNull() ?: 0L }
+            ).forEach { ordered.put(it) }
             val conversation = JSONObject()
                 .put("id", key)
                 .put("contactID", contact?.first ?: group.phone)
@@ -360,13 +433,18 @@ internal object BridgeProtocol {
             .put("charging", manager?.isCharging == true)
     }
 
-    fun syncPacket(context: Context): JSONObject = JSONObject()
-        .put("type", "sync.result")
-        .put("contacts", contactsJson(context))
-        .put("conversations", conversationsJson(context))
-        .put("calls", callsJson(context))
-        .put("sims", simsJson(context))
-        .put("device", deviceStatusJson(context))
+    fun syncPacket(context: Context, newerThanMillis: Long? = null): JSONObject {
+        val packet = JSONObject()
+            .put("type", "sync.result")
+            .put("contacts", contactsJson(context))
+            .put("conversations", conversationsJson(context, newerThanMillis))
+            .put("calls", callsJson(context))
+            .put("sims", simsJson(context))
+            .put("device", deviceStatusJson(context))
+            .put("smsAccess", smsAccessJson(context))
+        if (newerThanMillis != null) packet.put("incremental", true)
+        return packet
+    }
 
     /// The stored contact photo (thumbnail) as JPEG/PNG bytes, or null when the contact has none.
     fun contactPhoto(context: Context, contactId: String): ByteArray? {

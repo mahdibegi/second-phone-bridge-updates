@@ -113,7 +113,8 @@ test("The authenticated Wi-Fi channel carries real phone data and files", () => 
   assert.match(app, /type: "call\.request"/);
   assert.match(app, /type: "file\.start"/);
   assert.match(app, /fileHash: transfer\.hash/);
-  assert.match(endpoint, /"sync\.request" -> sendAppMessage\(versioned\(BridgeProtocol\.syncPacket/);
+  assert.match(endpoint, /"sync\.request" -> \{/);
+  assert.match(endpoint, /sendAppMessage\(versioned\(BridgeProtocol\.syncPacket\(context, sinceMillis\)\)\)/);
   assert.match(endpoint, /private fun sendSmsFromPwa/);
   assert.match(endpoint, /private fun placeCallFromPwa/);
   assert.match(endpoint, /private fun handleIncomingWifiFileChunk/);
@@ -375,4 +376,41 @@ test("ICE failure names the addresses Android offered and the hotspot limitation
   assert.match(detector, /NetworkMonitorAutoDetect/);
   assert.match(detector, /CONNECTION_WIFI/);
   assert.match(detector, /getActiveNetworkList/);
+});
+
+test("live message sync keeps stable ids, merges incremental updates and reports honest status", () => {
+  const app = read("app.js");
+  assert.match(app, /request\.sinceMillis/);
+  assert.match(app, /function mergeLiveSync/);
+  assert.match(app, /message\.incremental === true/);
+  assert.match(app, /function sortLiveMessages/);
+  assert.match(app, /function stableFallbackMessageId/);
+  assert.match(app, /packet\.messageID \|\| stableFallbackMessageId/);
+  assert.match(app, /smsAccess/);
+  assert.match(app, /function smsPermissionNotice/);
+  assert.match(app, /smsStatusDelivered/);
+  assert.match(app, /smsReadMissing/);
+
+  const companion = path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
+  const protocol = read(path.join(companion, "BridgeProtocol.kt"));
+  assert.match(protocol, /fun conversationsJson\(context: Context, newerThanMillis: Long\? = null\)/);
+  assert.match(protocol, /fun smsAccessJson/);
+  assert.match(protocol, /fun resolveIncomingSms/);
+  assert.match(protocol, /fun deliveryState\(status: Int\)/);
+  assert.match(protocol, /put\("delivery"/);
+  assert.match(protocol, /put\("read"/);
+  assert.match(protocol, /put\("incremental", true\)/);
+  const endpoint = read(path.join(companion, "WifiPeerEndpoint.kt"));
+  assert.match(endpoint, /sinceMillis/);
+  assert.match(endpoint, /sendIncomingSms\(phone: String, text: String, messageID: String\? = null, dateMillis: Long = System\.currentTimeMillis\(\), read: Boolean\? = null\)/);
+  const receivers = read(path.join(companion, "BridgeReceivers.kt"));
+  assert.match(receivers, /resolveIncomingSms\(context, phone, body, timestamp\)/);
+  assert.match(receivers, /timestampMillis/);
+
+  for (const language of data.languages) {
+    for (const key of ["smsStatusDelivered", "smsStatusPending", "smsStatusFailed", "smsStatusRead", "smsStatusUnread", "smsReadMissing", "smsReceiveMissing"]) {
+      assert.equal(typeof wifiCopy[language.code][key], "string", `${language.code} is missing ${key}`);
+      assert.ok(wifiCopy[language.code][key].length > 0, `${language.code}.${key} is empty`);
+    }
+  }
 });

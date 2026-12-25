@@ -113,12 +113,40 @@
       calls: [],
       sims: [],
       device: null,
+      smsAccess: null,
       lastSync: 0,
       syncing: false,
       fileTransfer: null,
       fileBuffer: null,
       callState: ""
     };
+  }
+
+  function stableFallbackMessageId(phone, date, text) {
+    let hash = 0x811c9dc5;
+    const input = phoneDigits(phone) + "|" + date + "|" + text;
+    for (let index = 0; index < input.length; index += 1) {
+      hash ^= input.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return "rx-" + (hash >>> 0).toString(16);
+  }
+
+  // One message per stable id, oldest first; equal timestamps keep their id order so a
+  // resync never shuffles a conversation.
+  function sortLiveMessages(conversation) {
+    if (!conversation || !Array.isArray(conversation.messages)) return;
+    const seen = new Set();
+    conversation.messages = conversation.messages.filter(function (message) {
+      if (!message || !message.id) return false;
+      const key = String(message.id);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).sort(function (a, b) {
+      if (a.date !== b.date) return a.date - b.date;
+      return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
+    });
   }
 
   function readLiveQueue() {
@@ -492,23 +520,27 @@
 
     const conversations = (Array.isArray(packet.conversations) ? packet.conversations : []).map(function (item, index) {
       const contact = matchContact(item.phone) || (item.contactID ? contactById.get(String(item.contactID)) : null) || null;
-      const messages = (Array.isArray(item.messages) ? item.messages : []).map(function (message, messageIndex) {
-        return {
-          id: String(message.id != null ? message.id : ("m-" + index + "-" + messageIndex)),
-          text: String(message.text || ""),
-          date: androidDate(message.date),
-          out: !!message.isOutgoing
-        };
-      }).sort(function (a, b) { return a.date - b.date; });
-      const rawPhone = String(item.phone || (contact && contact.phone) || "");
-      return {
-        id: String(item.id != null ? item.id : rawPhone || ("conversation-" + index)),
+      const conversation = {
+        id: String(item.id != null ? item.id : (String(item.phone || "") || ("conversation-" + index))),
         contactId: contact ? contact.id : null,
-        contactName: contact ? contact.name : String(item.contactName || rawPhone || t("unknownCaller")),
-        phone: rawPhone,
-        messages: messages,
+        contactName: contact ? contact.name : String(item.contactName || item.phone || t("unknownCaller")),
+        phone: String(item.phone || (contact && contact.phone) || ""),
+        messages: (Array.isArray(item.messages) ? item.messages : []).map(function (message, messageIndex) {
+          const normalized = {
+            id: String(message && message.id != null ? message.id : ("m-" + index + "-" + messageIndex)),
+            text: String(message && message.text || ""),
+            date: androidDate(message && message.date),
+            out: !!(message && message.isOutgoing)
+          };
+          // Read state and delivery reports are kept only when Android actually sent them.
+          if (message && typeof message.read === "boolean") normalized.read = message.read;
+          if (message && ["complete", "pending", "failed"].includes(message.delivery)) normalized.delivery = message.delivery;
+          return normalized;
+        }),
         simID: item.simID != null && String(item.simID) !== "" ? String(item.simID) : ""
       };
+      sortLiveMessages(conversation);
+      return conversation;
     });
 
     const calls = (Array.isArray(packet.calls) ? packet.calls : []).map(function (item, index) {
@@ -533,7 +565,53 @@
       charging: packet.device.charging === true
     } : null;
 
-    return { contacts: contacts, conversations: conversations, calls: calls, sims: sims, device: device };
+    const smsAccess = packet.smsAccess && typeof packet.smsAccess === "object" ? {
+      read: packet.smsAccess.read === true,
+      receive: packet.smsAccess.receive === true,
+      send: packet.smsAccess.send === true
+    } : null;
+
+    return { contacts: contacts, conversations: conversations, calls: calls, sims: sims, device: device, smsAccess: smsAccess };
+  }
+
+  // An incremental sync carries only new messages; fold them into what is already known
+  // instead of dropping the older conversation history.
+  function mergeLiveSync(incoming) {
+    const current = state.live;
+    if (incoming.contacts.length) current.contacts = incoming.contacts;
+    if (incoming.sims.length) current.sims = incoming.sims;
+    if (incoming.device) current.device = incoming.device;
+    current.calls = incoming.calls;
+    if (incoming.smsAccess) current.smsAccess = incoming.smsAccess;
+    incoming.conversations.forEach(function (conversation) {
+      let target = current.conversations.find(function (item) { return String(item.id) === String(conversation.id); });
+      if (!target) {
+        target = current.conversations.find(function (item) {
+          return phoneDigits(item.phone) && phoneDigits(item.phone) === phoneDigits(conversation.phone);
+        });
+      }
+      if (!target) {
+        current.conversations.push(conversation);
+        return;
+      }
+      target.contactId = conversation.contactId || target.contactId;
+      target.contactName = conversation.contactName || target.contactName;
+      target.phone = conversation.phone || target.phone;
+      if (conversation.simID) target.simID = conversation.simID;
+      conversation.messages.forEach(function (message) {
+        const existing = target.messages.find(function (item) { return item.id === message.id; });
+        if (!existing) {
+          target.messages.push(message);
+          return;
+        }
+        existing.text = message.text;
+        existing.date = message.date;
+        existing.out = message.out;
+        if (typeof message.read === "boolean") existing.read = message.read;
+        if (message.delivery) existing.delivery = message.delivery;
+      });
+      sortLiveMessages(target);
+    });
   }
 
   function restoreLiveQueue(live, queued) {
@@ -556,6 +634,7 @@
       if (!conversation.messages.some(function (item) { return item.id === message.id; })) {
         conversation.messages.push(message);
       }
+      sortLiveMessages(conversation);
     });
   }
 
@@ -564,7 +643,15 @@
     state.live.syncing = true;
     render();
     try {
-      await wifiTransport.sendAppMessage({ v: 1, type: "sync.request" });
+      const request = { v: 1, type: "sync.request" };
+      let newest = 0;
+      state.live.conversations.forEach(function (conversation) {
+        conversation.messages.forEach(function (message) {
+          if (message.date > newest) newest = message.date;
+        });
+      });
+      if (newest > 0 && state.live.lastSync > 0) request.sinceMillis = Math.max(0, Math.floor(newest) - 120000);
+      await wifiTransport.sendAppMessage(request);
     } catch (error) {
       state.live.syncing = false;
       showToast(error && error.message ? error.message : t("liveSendFailed"));
@@ -583,6 +670,13 @@
   function handleLiveMessage(message) {
     if (!message || message.v !== 1) return;
     if (message.type === "sync.result") {
+      if (message.incremental === true && state.live.conversations.length) {
+        mergeLiveSync(normalizeLiveSync(message));
+        state.live.lastSync = Date.now();
+        state.live.syncing = false;
+        render();
+        return;
+      }
       const queued = [];
       state.live.conversations.forEach(function (conversation) {
         conversation.messages.forEach(function (item) {
@@ -602,6 +696,7 @@
       restoreLiveQueue(live, queued);
       restoreLiveQueue(live, readLiveQueue());
       live.lastSync = Date.now();
+      live.syncing = false;
       live.fileTransfer = state.live.fileTransfer;
       live.fileBuffer = state.live.fileBuffer;
       live.callState = state.live.callState;
@@ -696,6 +791,7 @@
     if (!phone || !body) return;
     const date = androidDate(packet.date);
     const digits = phoneDigits(phone);
+    const id = String(packet.messageID || stableFallbackMessageId(phone, date, body));
     let conversation = state.live.conversations.find(function (item) {
       return phoneDigits(item.phone) === digits;
     });
@@ -714,18 +810,25 @@
       };
       state.live.conversations.unshift(conversation);
     }
-    const duplicate = conversation.messages.some(function (item) {
-      return item.text === body && !!item.out === !!outgoing && Math.abs(item.date - date) < 8000;
-    });
-    if (!duplicate) {
-      conversation.messages.push({
-        id: String(packet.messageID || ("android-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6))),
-        text: body,
-        date: date,
-        out: !!outgoing
+    const existing = conversation.messages.find(function (item) { return item.id === id; });
+    if (existing) {
+      existing.text = body;
+      existing.out = !!outgoing;
+      existing.date = date;
+      if (typeof packet.read === "boolean") existing.read = packet.read;
+      if (["complete", "pending", "failed"].includes(packet.delivery)) existing.delivery = packet.delivery;
+    } else {
+      const duplicate = conversation.messages.some(function (item) {
+        return item.text === body && !!item.out === !!outgoing && Math.abs(item.date - date) < 8000;
       });
+      if (!duplicate) {
+        const message = { id: id, text: body, date: date, out: !!outgoing };
+        if (typeof packet.read === "boolean") message.read = packet.read;
+        if (["complete", "pending", "failed"].includes(packet.delivery)) message.delivery = packet.delivery;
+        conversation.messages.push(message);
+      }
     }
-    conversation.messages.sort(function (a, b) { return a.date - b.date; });
+    sortLiveMessages(conversation);
     state.live.lastSync = Date.now();
     render();
   }
@@ -1166,6 +1269,17 @@
     return pageHeading(t("calls"), listSubtitle(), action) + modeNotice() + listSearch(query, "calls-search", t("searchPlaceholder"), true) + body;
   }
 
+  function smsPermissionNotice() {
+    if (state.sampleMode) return "";
+    const access = state.live.smsAccess;
+    if (!access) return "";
+    const parts = [];
+    if (access.read === false) parts.push(t("smsReadMissing"));
+    if (access.receive === false) parts.push(t("smsReceiveMissing"));
+    if (!parts.length) return "";
+    return '<aside class="notice-card" role="status"><span aria-hidden="true">!</span><p>' + esc(parts.join(" ")) + '</p></aside>';
+  }
+
   function renderMessages(route) {
     const query = route.data.query || "";
     const conversations = sampleData().conversations.slice().sort(function (a, b) { return (latestMessage(b) || {}).date - (latestMessage(a) || {}).date; }).filter(function (conversation) {
@@ -1183,7 +1297,7 @@
         '<span class="record-copy"><span class="record-top"><strong>' + esc(contact.name) + '</strong><time>' + esc(timeText(last.date)) + '</time></span><small class="ellipsis">' + esc(last.text || "") + '</small><span class="record-meta">' + meta + '</span></span>' + icon("chevron", 16) + '</button>';
     }).join("") + '</div>';
     else body = emptyListState(query, "emptyMessages");
-    return pageHeading(t("messages"), listSubtitle(), action) + modeNotice() + listSearch(query, "messages-search", t("searchPlaceholder"), true) + body;
+    return pageHeading(t("messages"), listSubtitle(), action) + modeNotice() + smsPermissionNotice() + listSearch(query, "messages-search", t("searchPlaceholder"), true) + body;
   }
 
   function renderContacts(route) {
@@ -1221,6 +1335,12 @@
           if (state.sampleMode) status = '<small>' + esc(t("sampleOnly")) + '</small>';
           else if (message.deliveryState === "waiting") status = '<small>' + esc(t("waitingToSend")) + '</small>';
           else if (message.deliveryState === "failed") status = '<small><button type="button" class="text-button" data-action="retry-message" data-id="' + esc(message.id) + '">' + esc(t("failedToSend")) + '</button></small>';
+          else if (message.delivery === "complete") status = '<small>' + esc(t("smsStatusDelivered")) + '</small>';
+          else if (message.delivery === "pending") status = '<small>' + esc(t("smsStatusPending")) + '</small>';
+          else if (message.delivery === "failed") status = '<small>' + esc(t("smsStatusFailed")) + '</small>';
+        } else if (!state.sampleMode) {
+          if (message.read === true) status = '<small>' + esc(t("smsStatusRead")) + '</small>';
+          else if (message.read === false) status = '<small>' + esc(t("smsStatusUnread")) + '</small>';
         }
         return '<article class="message-bubble ' + (message.out ? "outgoing" : "incoming") + '"><p>' + esc(message.text) + '</p><time>' + esc(dateText(message.date, true)) + '</time>' + status + '</article>';
       }).join("") + '</section>' +

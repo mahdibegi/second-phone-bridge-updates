@@ -183,6 +183,75 @@
     Object.assign(copy[language], liveWorkflowCopy[language]);
   });
 
+  const messageStatusCopy = {
+    en: {
+      smsStatusDelivered: "Delivered",
+      smsStatusPending: "Pending",
+      smsStatusFailed: "Not delivered",
+      smsStatusRead: "Read",
+      smsStatusUnread: "Unread",
+      smsReadMissing: "Android has not granted the SMS read permission, so message conversations cannot be synced. Allow SMS permissions in the PhoneBridge app on Android.",
+      smsReceiveMissing: "Android has not granted the SMS receive permission, so new incoming messages will not appear live."
+    },
+    fa: {
+      smsStatusDelivered: "تحویل شد",
+      smsStatusPending: "در انتظار",
+      smsStatusFailed: "تحویل نشد",
+      smsStatusRead: "خوانده شد",
+      smsStatusUnread: "خوانده‌نشده",
+      smsReadMissing: "Android مجوز خواندن پیامک را نداده است، بنابراین گفتگوها همگام نمی‌شوند. مجوز SMS را در برنامهٔ PhoneBridge روی Android بدهید.",
+      smsReceiveMissing: "Android مجوز دریافت پیامک را نداده است، بنابراین پیام‌های تازهٔ ورودی به‌صورت زنده نمایش داده نمی‌شوند."
+    },
+    ar: {
+      smsStatusDelivered: "تم التسليم",
+      smsStatusPending: "قيد الانتظار",
+      smsStatusFailed: "لم يتم التسليم",
+      smsStatusRead: "تمت القراءة",
+      smsStatusUnread: "غير مقروءة",
+      smsReadMissing: "لم يمنح Android إذن قراءة الرسائل، لذلك لا يمكن مزامنة المحادثات. امنح أذونات SMS في تطبيق PhoneBridge على Android.",
+      smsReceiveMissing: "لم يمنح Android إذن استقبال الرسائل، لذلك لن تظهر الرسائل الواردة الجديدة مباشرة."
+    },
+    id: {
+      smsStatusDelivered: "Terkirim",
+      smsStatusPending: "Tertunda",
+      smsStatusFailed: "Tidak terkirim",
+      smsStatusRead: "Dibaca",
+      smsStatusUnread: "Belum dibaca",
+      smsReadMissing: "Android belum memberikan izin baca SMS, jadi percakapan tidak dapat disinkronkan. Izinkan izin SMS di aplikasi PhoneBridge di Android.",
+      smsReceiveMissing: "Android belum memberikan izin terima SMS, jadi pesan masuk baru tidak akan muncul langsung."
+    },
+    "zh-Hans": {
+      smsStatusDelivered: "已送达",
+      smsStatusPending: "等待送达",
+      smsStatusFailed: "未送达",
+      smsStatusRead: "已读",
+      smsStatusUnread: "未读",
+      smsReadMissing: "Android 尚未授予读取短信权限，因此无法同步会话。请在 Android 上的 PhoneBridge 应用中允许短信权限。",
+      smsReceiveMissing: "Android 尚未授予接收短信权限，因此新的来信不会实时显示。"
+    },
+    tr: {
+      smsStatusDelivered: "İletildi",
+      smsStatusPending: "Bekliyor",
+      smsStatusFailed: "İletilemedi",
+      smsStatusRead: "Okundu",
+      smsStatusUnread: "Okunmadı",
+      smsReadMissing: "Android SMS okuma iznini vermedi; bu yüzden konuşmalar eşitlenemiyor. Android’de PhoneBridge uygulamasında SMS izinlerini verin.",
+      smsReceiveMissing: "Android SMS alma iznini vermedi; bu yüzden yeni gelen mesajlar canlı görünmez."
+    },
+    ur: {
+      smsStatusDelivered: "ڈیلیور ہو گیا",
+      smsStatusPending: "زیر التوا",
+      smsStatusFailed: "ڈیلیور نہیں ہوا",
+      smsStatusRead: "پڑھا گیا",
+      smsStatusUnread: "نہیں پڑھا گیا",
+      smsReadMissing: "Android نے SMS پڑھنے کی اجازت نہیں دی، اس لیے گفتگو ہم آہنگ نہیں ہو سکتیں۔ Android پر PhoneBridge ایپ میں SMS اجازتیں دیں۔",
+      smsReceiveMissing: "Android نے SMS وصول کرنے کی اجازت نہیں دی، اس لیے نئے آنے والے پیغامات لائیو نہیں دکھیں گے۔"
+    }
+  };
+  Object.keys(messageStatusCopy).forEach(function (language) {
+    Object.assign(copy[language], messageStatusCopy[language]);
+  });
+
   const siteMismatchGuidance = {
     en: "This QR was created for the PhoneBridge site {qr}, but this page is {page}. Open the pairing on {qr} and scan the QR there.",
     fa: "این QR برای سایت PhoneBridge روی {qr} ساخته شده، اما این صفحه {page} است. جفت‌سازی را روی {qr} باز کنید و QR را همان‌جا اسکن کنید.",

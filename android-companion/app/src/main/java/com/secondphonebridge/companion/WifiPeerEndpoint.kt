@@ -775,13 +775,15 @@ internal class WifiPeerEndpoint(
         startHeartbeat()
     }
 
-    fun sendIncomingSms(phone: String, text: String) {
+    fun sendIncomingSms(phone: String, text: String, messageID: String? = null, dateMillis: Long = System.currentTimeMillis(), read: Boolean? = null) {
         if (!authenticated) return
         val packet = versioned(JSONObject()
             .put("type", "sms.received")
             .put("phone", phone)
             .put("text", text)
-            .put("date", BridgeProtocol.dateSinceReference(System.currentTimeMillis())))
+            .put("date", BridgeProtocol.dateSinceReference(dateMillis)))
+        if (!messageID.isNullOrBlank()) packet.put("messageID", messageID)
+        if (read != null) packet.put("read", read)
         try { appExecutor.execute { sendAppMessage(packet) } } catch (_: Exception) { }
     }
 
@@ -857,7 +859,10 @@ internal class WifiPeerEndpoint(
 
     private fun handleAppMessage(message: JSONObject) {
         when (message.optString("type")) {
-            "sync.request" -> sendAppMessage(versioned(BridgeProtocol.syncPacket(context)))
+            "sync.request" -> {
+                val sinceMillis = if (message.has("sinceMillis")) message.optLong("sinceMillis", 0L).takeIf { it > 0 } else null
+                sendAppMessage(versioned(BridgeProtocol.syncPacket(context, sinceMillis)))
+            }
             "sms.send" -> sendSmsFromPwa(message)
             "call.request" -> placeCallFromPwa(message)
             "call.answer" -> answerCallFromPwa()
