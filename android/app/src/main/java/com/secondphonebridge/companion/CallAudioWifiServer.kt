@@ -169,8 +169,9 @@ internal class CallAudioWifiServer(
                     (buffer[3].toInt() and 0xff)
                 if (length <= 0 || length > 1_000_000) { dropClient(socket); return }
                 if (buffer.size < length + 4) break
-                val body = ByteArray(length) { buffer.removeFirst() }
+                // Strip the 4-byte length prefix first, then read exactly `length` body bytes.
                 repeat(4) { buffer.removeFirst() }
+                val body = ByteArray(length) { buffer.removeFirst() }
                 if (!handleFrame(body, socket)) { dropClient(socket); return }
             }
         }
