@@ -1108,14 +1108,31 @@ internal class WifiPeerEndpoint(
             val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
             val extras = Bundle()
             if (simId.isNotBlank()) {
-                val handle = telecom.callCapablePhoneAccounts.firstOrNull { candidate ->
+                val accounts = try {
+                    telecom.callCapablePhoneAccounts.orEmpty()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                var handle = accounts.firstOrNull { candidate ->
                     try {
-                        val account = telecom.getPhoneAccount(candidate)
-                        candidate.id == simId || account?.accountHandle?.id == simId
+                        candidate.id == simId || telecom.getPhoneAccount(candidate)?.accountHandle?.id == simId
                     } catch (_: SecurityException) {
                         candidate.id == simId
                     }
-                } ?: run {
+                }
+                if (handle == null && accounts.size == 1) {
+                    // The sync reports SubscriptionManager subscription IDs, which not every ROM uses
+                    // as the Telecom phone-account ID. With a single SIM there is only one possible
+                    // account, so honor the request when the ID really is an active subscription.
+                    val subscriptionIds = try {
+                        (context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? android.telephony.SubscriptionManager)
+                            ?.activeSubscriptionInfoList?.map { it.subscriptionId.toString() }.orEmpty()
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    if (simId in subscriptionIds) handle = accounts.first()
+                }
+                if (handle == null) {
                     fail("Android could not select that SIM for the call. Choose the default SIM or dial from Android.")
                     return
                 }
