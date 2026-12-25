@@ -39,7 +39,8 @@ internal class CallAudioWifiServer(
     private var serverSocket: ServerSocket? = null
     private val outbound = ArrayDeque<ByteArray>()
     private val queueLock = Any()
-    private val writeLock = Any()
+    /** One permit per queued frame; the writer waits on this instead of blocking reads. */
+    private val framesAvailable = java.util.concurrent.Semaphore(0)
 
     /** Packets waiting to be written; one 4-frame packet is 20 ms of audio. */
     private val maxQueuedPackets = 50
@@ -83,6 +84,7 @@ internal class CallAudioWifiServer(
         try { serverSocket?.close() } catch (_: Exception) { }
         serverSocket = null
         synchronized(queueLock) { outbound.clear() }
+        framesAvailable.drainPermits()
     }
 
     private fun acceptClient(socket: Socket) {
@@ -114,20 +116,16 @@ internal class CallAudioWifiServer(
             outbound.addLast(frame)
             delivered = true
         }
-        synchronized(writeLock) { writeLock.notifyAll() }
+        framesAvailable.release()
         return delivered
     }
 
     private fun writeLoop(socket: Socket) {
         val output: OutputStream = try { socket.getOutputStream() } catch (_: Exception) { return }
         while (running.get() && client.get() === socket && !socket.isClosed) {
-            val frame: ByteArray = synchronized(queueLock) {
-                if (outbound.isEmpty()) {
-                    try { writeLock.wait(500) } catch (_: InterruptedException) { return }
-                    return@synchronized null
-                }
-                outbound.removeFirst()
-            } ?: continue
+            // A quiet half-second just re-checks the exit conditions; audio never waits on it.
+            if (!framesAvailable.tryAcquire(500, java.util.concurrent.TimeUnit.MILLISECONDS)) continue
+            val frame: ByteArray = synchronized(queueLock) { outbound.removeFirstOrNull() } ?: continue
             try {
                 output.write(frame)
                 output.flush()
