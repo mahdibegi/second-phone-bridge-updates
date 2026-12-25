@@ -74,7 +74,7 @@
     <string name="audio_check_needs_bridge">Start the Bluetooth bridge first. Grant the requested permissions, then connect the iPhone before checking this phone’s call-audio support.</string>
     <string name="checking_audio">Checking this phone’s call-audio support…</string>
     <string name="audio_downlink">Caller audio can be relayed to the iPhone; speak on the Android phone. Whether the iPhone microphone can enter calls is measured separately by the tone test.</string>
-    <string name="audio_unsupported">This phone does not expose cellular call audio to the companion. Calls remain on the Android phone.</string>
+    <string name="audio_unsupported">This phone does not expose cellular call audio to apps: Android reserves caller-audio capture for privileged (rooted) installs only, and never grants it to a normal one. Calls remain on the Android phone; the microphone direction can still be tested without root.</string>
     <string name="audio_unknown">Call-audio capability could not be determined yet.</string>
     <string name="audio_uplink_title">Test voice into the call</string>
     <string name="audio_uplink_testing">Playing a short tone into the active call…</string>

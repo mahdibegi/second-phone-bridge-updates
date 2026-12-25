@@ -5,6 +5,25 @@ pairing, contacts, SMS, calls, files and the microphone-into-call test all work 
 privileged permission. Rooting is only ever needed for **downlink** capture — reading the
 caller's voice out of the cellular call — on ROMs that forbid it to ordinary apps.
 
+## Why there is no non-root way to capture caller audio
+
+Every legitimate non-root path is closed by Android itself, not by this app:
+
+- **The capture source is privilege-gated.** `VOICE_DOWNLINK`/`VOICE_CALL` recording requires
+  `CAPTURE_AUDIO_OUTPUT`, a `signature|privileged` permission. On Android 10+ an ordinary app
+  may open the source, but the platform feeds it silence or refuses it — exactly what the
+  runtime probe reports. Developer options and **Wireless debugging** cannot help either: the
+  `shell` user (and therefore ADB or Shizuku) cannot grant `signature|privileged` permissions,
+  and `adb root` is disabled on production builds.
+- **Playback capture excludes calls.** Android 10's MediaProjection audio capture
+  (`AudioPlaybackCaptureConfiguration`) explicitly never captures cellular call audio.
+- **A Bluetooth headset route is not a capture route.** The phone's cellular audio only leaves
+  through its own HFP link, which an iPhone app cannot terminate (iOS apps cannot act as
+  audio-profile peripherals) and another Android app cannot tap.
+
+So the only unlock for the caller's voice on this ROM family is a privileged install
+(below). The microphone direction — the iPhone's voice into the call — never needed it.
+
 The two audio directions have different requirements:
 
 - **Downlink (Android → iPhone):** capturing another app's cellular call needs
