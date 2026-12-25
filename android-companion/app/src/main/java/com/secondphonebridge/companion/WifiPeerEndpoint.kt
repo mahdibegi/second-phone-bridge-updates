@@ -787,18 +787,29 @@ internal class WifiPeerEndpoint(
         try { appExecutor.execute { sendAppMessage(packet) } } catch (_: Exception) { }
     }
 
-    fun completeSms(phone: String, text: String, success: Boolean, error: String?, messageID: String?) {
+    fun completeSms(phone: String, text: String, success: Boolean, error: String?, messageID: String?, simID: String? = null) {
+        val id = messageID?.takeIf { it.isNotBlank() }
+        if (id != null) {
+            SmsRequestStore.update(
+                context,
+                id,
+                if (success) "sent" else "failed",
+                simID,
+                System.currentTimeMillis(),
+                if (success) null else (error ?: "SMS sending failed")
+            )
+        }
         if (!authenticated) return
-        val packet = versioned(JSONObject())
+        val packet = versioned(JSONObject().put("type", "sms.result").put("status", if (success) "sent" else "failed"))
+        if (id != null) packet.put("messageID", id)
         if (success) {
-            packet.put("type", "sms.sent")
-                .put("phone", phone)
+            packet.put("phone", phone)
                 .put("text", text)
                 .put("date", BridgeProtocol.dateSinceReference(System.currentTimeMillis()))
+            if (!simID.isNullOrBlank()) packet.put("simID", simID)
         } else {
-            packet.put("type", "error").put("detail", error ?: "SMS sending failed")
+            packet.put("detail", error ?: "SMS sending failed")
         }
-        if (!messageID.isNullOrBlank()) packet.put("messageID", messageID)
         try { appExecutor.execute { sendAppMessage(packet) } } catch (_: Exception) { }
     }
 
@@ -885,6 +896,10 @@ internal class WifiPeerEndpoint(
             "sync.request" -> {
                 val sinceMillis = if (message.has("sinceMillis")) message.optLong("sinceMillis", 0L).takeIf { it > 0 } else null
                 sendAppMessage(versioned(BridgeProtocol.syncPacket(context, sinceMillis)))
+                val statuses = SmsRequestStore.recent(context)
+                if (statuses.length() > 0) {
+                    sendAppMessage(versioned(JSONObject().put("type", "sms.statuses").put("statuses", statuses)))
+                }
             }
             "sms.send" -> sendSmsFromPwa(message)
             "call.request" -> placeCallFromPwa(message)
@@ -918,41 +933,144 @@ internal class WifiPeerEndpoint(
         }
     }
 
+    private fun sendSmsResult(
+        messageID: String,
+        status: String,
+        detail: String? = null,
+        simID: String? = null,
+        phone: String? = null,
+        text: String? = null,
+        dateMillis: Long? = null
+    ) {
+        val packet = versioned(JSONObject()
+            .put("type", "sms.result")
+            .put("messageID", messageID)
+            .put("status", status))
+        if (!detail.isNullOrBlank()) packet.put("detail", detail)
+        if (!simID.isNullOrBlank()) packet.put("simID", simID)
+        if (!phone.isNullOrBlank()) packet.put("phone", phone)
+        if (text != null) packet.put("text", text)
+        if (dateMillis != null) packet.put("date", BridgeProtocol.dateSinceReference(dateMillis))
+        sendAppMessage(packet)
+    }
+
+    private fun activeSubscriptionIds(): List<Int>? {
+        if (context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null
+        val manager = context.getSystemService(android.telephony.SubscriptionManager::class.java) ?: return null
+        return try {
+            manager.activeSubscriptionInfoList.orEmpty().map { it.subscriptionId }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun createSmsManager(subscriptionId: Int?): SmsManager {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val base = context.getSystemService(SmsManager::class.java)
+            return if (subscriptionId != null) base.createForSubscriptionId(subscriptionId) else base
+        }
+        @Suppress("DEPRECATION")
+        return if (subscriptionId != null) SmsManager.getSmsManagerForSubscriptionId(subscriptionId) else SmsManager.getDefault()
+    }
+
+    private fun storedRecordDateMillis(record: JSONObject): Long? {
+        if (!record.has("date")) return null
+        val reference = record.optDouble("date", Double.NaN)
+        if (!reference.isFinite()) return null
+        return ((reference + 978307200.0) * 1000).toLong()
+    }
+
     private fun sendSmsFromPwa(packet: JSONObject) {
         val phone = packet.optString("phone").trim()
         val text = packet.optString("text")
-        val messageID = packet.optString("messageID")
-        fun fail(detail: String) {
-            val response = versioned(JSONObject().put("type", "error").put("detail", detail))
-            if (messageID.isNotBlank()) response.put("messageID", messageID)
-            sendAppMessage(response)
+        val messageID = packet.optString("messageID").trim().ifBlank { "android-" + System.nanoTime().toString(36) }
+        fun reject(detail: String) {
+            SmsRequestStore.update(context, messageID, "rejected", detail = detail)
+            sendSmsResult(messageID, "rejected", detail, phone = phone, text = text)
         }
         if (phone.isBlank() || text.isBlank()) {
-            fail("Message text or recipient is missing")
+            reject("Message text or recipient is missing")
             return
+        }
+        // A retry with the same message id is answered from the persisted ledger instead of
+        // being handed to the radio again, so a lost acknowledgement never duplicates an SMS.
+        val previous = SmsRequestStore.find(context, messageID)
+        if (previous != null) {
+            val status = previous.optString("status")
+            val storedDate = storedRecordDateMillis(previous)
+            val freshQueued = status == "queued" && storedDate != null && System.currentTimeMillis() - storedDate < 5 * 60 * 1000
+            if (status == "sent" || freshQueued) {
+                sendSmsResult(
+                    messageID,
+                    status,
+                    previous.optString("detail").takeIf { it.isNotBlank() },
+                    previous.optString("simID").takeIf { it.isNotBlank() },
+                    phone = phone,
+                    text = text,
+                    dateMillis = storedDate
+                )
+                return
+            }
         }
         if (context.checkSelfPermission(android.Manifest.permission.SEND_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            fail("SMS permission is not granted on Android")
+            reject("SMS permission is not granted on Android")
             return
         }
-        try {
-            val simId = packet.optString("simID")
-            val manager = if (Build.VERSION.SDK_INT >= 31) {
-                val defaultManager = context.getSystemService(SmsManager::class.java)
-                if (simId.isNotBlank()) defaultManager.createForSubscriptionId(simId.toInt()) else defaultManager
-            } else {
-                @Suppress("DEPRECATION")
-                val defaultManager = SmsManager.getDefault()
-                if (simId.isNotBlank()) {
-                    @Suppress("DEPRECATION")
-                    SmsManager.getSmsManagerForSubscriptionId(simId.toInt())
-                } else defaultManager
+        if (!context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY)) {
+            reject("This Android device does not support SMS")
+            return
+        }
+        val requestedSim = packet.optString("simID").trim()
+        val activeSubscriptions = activeSubscriptionIds()
+        var resolvedSubscriptionId: Int? = null
+        if (requestedSim.isNotBlank()) {
+            val parsed = requestedSim.toIntOrNull()
+            if (parsed == null) {
+                reject("The selected SIM is not valid")
+                return
             }
+            if (activeSubscriptions == null) {
+                reject("SIM permission is not granted on Android")
+                return
+            }
+            if (parsed !in activeSubscriptions) {
+                reject("The selected SIM is not active on Android")
+                return
+            }
+            resolvedSubscriptionId = parsed
+        } else if (activeSubscriptions != null) {
+            val manager = context.getSystemService(android.telephony.SubscriptionManager::class.java)
+            val defaultId = try { manager?.defaultSmsSubscriptionId ?: -1 } catch (_: Exception) { -1 }
+            when {
+                defaultId in activeSubscriptions -> resolvedSubscriptionId = defaultId
+                activeSubscriptions.size == 1 -> resolvedSubscriptionId = activeSubscriptions.first()
+                activeSubscriptions.isEmpty() -> {
+                    reject("No SIM card is available for SMS on Android")
+                    return
+                }
+                else -> {
+                    reject("Choose a SIM for this message; Android has no default SMS SIM")
+                    return
+                }
+            }
+        }
+        try {
+            val manager = createSmsManager(resolvedSubscriptionId)
+            SmsRequestStore.update(context, messageID, "queued", resolvedSubscriptionId?.toString(), System.currentTimeMillis())
+            sendSmsResult(
+                messageID,
+                "queued",
+                simID = resolvedSubscriptionId?.toString(),
+                phone = phone,
+                text = text,
+                dateMillis = System.currentTimeMillis()
+            )
             val callbackIntent = Intent(context, SmsSentReceiver::class.java)
                 .setAction(SmsSentReceiver.ACTION_SENT)
                 .putExtra("phone", phone)
                 .putExtra("text", text)
-            if (messageID.isNotBlank()) callbackIntent.putExtra("messageID", messageID)
+                .putExtra("messageID", messageID)
+            if (resolvedSubscriptionId != null) callbackIntent.putExtra("simID", resolvedSubscriptionId.toString())
             val callback = PendingIntent.getBroadcast(
                 context,
                 (System.nanoTime() and 0x7fffffff).toInt(),
@@ -961,7 +1079,9 @@ internal class WifiPeerEndpoint(
             )
             manager.sendTextMessage(phone, null, text, callback, null)
         } catch (error: Exception) {
-            fail(error.localizedMessage ?: "Could not send SMS")
+            val detail = error.localizedMessage ?: "Could not send SMS"
+            SmsRequestStore.update(context, messageID, "failed", resolvedSubscriptionId?.toString(), System.currentTimeMillis(), detail)
+            sendSmsResult(messageID, "failed", detail, simID = resolvedSubscriptionId?.toString(), phone = phone, text = text)
         }
     }
 

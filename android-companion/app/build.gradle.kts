@@ -42,8 +42,8 @@ android {
         targetSdk = 35
         buildConfigField("String", "SIGNALING_BASE_URL", "\"$signalingBaseUrl\"")
         buildConfigField("String", "UPDATE_RELEASE_URL", "\"$updateReleaseUrl\"")
-        versionCode = 14
-        versionName = "1.4.9"
+        versionCode = 15
+        versionName = "1.5.0"
     }
 
     signingConfigs {

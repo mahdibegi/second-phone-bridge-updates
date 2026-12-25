@@ -471,3 +471,52 @@ test("incoming Wi-Fi packets are decrypted one at a time so fragment bursts keep
   assert.match(transport, /if \(this\.channel !== channel\) return undefined;/);
   assert.match(transport, /this\.receiveQueue = Promise\.resolve\(\);/);
 });
+
+test("SMS replies are validated, acknowledged, queued across interruption and retried without duplicates", () => {
+  const app = read("app.js");
+  const companion = path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
+  const protocol = read(path.join(companion, "BridgeProtocol.kt"));
+  const endpoint = read(path.join(companion, "WifiPeerEndpoint.kt"));
+  const receivers = read(path.join(companion, "BridgeReceivers.kt"));
+  const store = read(path.join(companion, "SmsRequestStore.kt"));
+
+  assert.match(protocol, /FEATURE_TELEPHONY/);
+  assert.match(endpoint, /SEND_SMS/);
+  assert.match(endpoint, /FEATURE_TELEPHONY/);
+  assert.match(endpoint, /activeSubscriptionInfoList/);
+  assert.match(endpoint, /defaultSmsSubscriptionId/);
+  assert.match(endpoint, /createForSubscriptionId/);
+  assert.match(endpoint, /private fun sendSmsResult/);
+  assert.match(endpoint, /put\("messageID", messageID\)\.put\("status", status\)|put\("status", status\)/);
+  assert.match(endpoint, /SmsRequestStore\.find\(context, messageID\)/);
+  assert.match(endpoint, /SmsRequestStore\.recent\(context\)/);
+  assert.match(endpoint, /put\("type", "sms\.statuses"\)/);
+  assert.match(endpoint, /reject\("SMS permission is not granted on Android"\)/);
+  assert.match(endpoint, /reject\("The selected SIM is not active on Android"\)/);
+  assert.match(store, /object SmsRequestStore/);
+  assert.match(store, /fun update\(/);
+  assert.match(receivers, /SmsRequestStore\.update\(/);
+  assert.match(receivers, /getStringExtra\("simID"\)/);
+  assert.match(receivers, /completeSms\(phone, text, success, error, messageID, simID\)/);
+
+  assert.match(app, /capable: packet\.smsAccess\.capable !== false/);
+  assert.match(app, /access && access\.send === false/);
+  assert.match(app, /smsSendMissing/);
+  assert.match(app, /message\.type === "sms\.result"/);
+  assert.match(app, /message\.type === "sms\.statuses"/);
+  assert.match(app, /function applySmsResult/);
+  assert.match(app, /deliveryState = status/);
+  assert.match(app, /removeLiveQueueEntry\(found\.message\.id\)/);
+  assert.match(app, /deliveryState === "queued"/);
+  assert.match(app, /deliveryState === "rejected"/);
+  assert.match(app, /data-action="retry-message"/);
+  assert.match(app, /String\(item\.id\)\.indexOf\("pwa-"\) === 0/);
+  assert.match(app, /removeLiveQueueEntry\(previousId\)/);
+
+  for (const language of data.languages) {
+    for (const key of ["smsSendMissing", "smsUnsupported", "smsSending", "smsRejected"]) {
+      assert.equal(typeof wifiCopy[language.code][key], "string", `${language.code} is missing ${key}`);
+      assert.ok(wifiCopy[language.code][key].length > 0, `${language.code}.${key} is empty`);
+    }
+  }
+});

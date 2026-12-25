@@ -282,7 +282,11 @@
       smsStatusRead: "Read",
       smsStatusUnread: "Unread",
       smsReadMissing: "Android has not granted the SMS read permission, so message conversations cannot be synced. Allow SMS permissions in the PhoneBridge app on Android.",
-      smsReceiveMissing: "Android has not granted the SMS receive permission, so new incoming messages will not appear live."
+      smsReceiveMissing: "Android has not granted the SMS receive permission, so new incoming messages will not appear live.",
+      smsSendMissing: "Android has not granted the SMS send permission, so replies cannot be sent. Allow SMS permissions in the PhoneBridge app on Android.",
+      smsUnsupported: "This Android device does not support sending SMS.",
+      smsSending: "Sending through Android…",
+      smsRejected: "Rejected by Android"
     },
     fa: {
       smsStatusDelivered: "تحویل شد",
@@ -291,7 +295,11 @@
       smsStatusRead: "خوانده شد",
       smsStatusUnread: "خوانده‌نشده",
       smsReadMissing: "Android مجوز خواندن پیامک را نداده است، بنابراین گفتگوها همگام نمی‌شوند. مجوز SMS را در برنامهٔ PhoneBridge روی Android بدهید.",
-      smsReceiveMissing: "Android مجوز دریافت پیامک را نداده است، بنابراین پیام‌های تازهٔ ورودی به‌صورت زنده نمایش داده نمی‌شوند."
+      smsReceiveMissing: "Android مجوز دریافت پیامک را نداده است، بنابراین پیام‌های تازهٔ ورودی به‌صورت زنده نمایش داده نمی‌شوند.",
+      smsSendMissing: "Android مجوز ارسال پیامک را نداده است، بنابراین پاسخ ارسال نمی‌شود. مجوز SMS را در برنامهٔ PhoneBridge روی Android بدهید.",
+      smsUnsupported: "این دستگاه Android از ارسال پیامک پشتیبانی نمی‌کند.",
+      smsSending: "در حال ارسال از طریق Android…",
+      smsRejected: "Android رد کرد"
     },
     ar: {
       smsStatusDelivered: "تم التسليم",
@@ -300,7 +308,11 @@
       smsStatusRead: "تمت القراءة",
       smsStatusUnread: "غير مقروءة",
       smsReadMissing: "لم يمنح Android إذن قراءة الرسائل، لذلك لا يمكن مزامنة المحادثات. امنح أذونات SMS في تطبيق PhoneBridge على Android.",
-      smsReceiveMissing: "لم يمنح Android إذن استقبال الرسائل، لذلك لن تظهر الرسائل الواردة الجديدة مباشرة."
+      smsReceiveMissing: "لم يمنح Android إذن استقبال الرسائل، لذلك لن تظهر الرسائل الواردة الجديدة مباشرة.",
+      smsSendMissing: "لم يمنح Android إذن إرسال الرسائل، لذلك لا يمكن إرسال الردود. امنح أذونات SMS في تطبيق PhoneBridge على Android.",
+      smsUnsupported: "هذا الجهاز يعمل بنظام Android لا يدعم إرسال الرسائل.",
+      smsSending: "جارٍ الإرسال عبر Android…",
+      smsRejected: "رفضه Android"
     },
     id: {
       smsStatusDelivered: "Terkirim",
@@ -309,7 +321,11 @@
       smsStatusRead: "Dibaca",
       smsStatusUnread: "Belum dibaca",
       smsReadMissing: "Android belum memberikan izin baca SMS, jadi percakapan tidak dapat disinkronkan. Izinkan izin SMS di aplikasi PhoneBridge di Android.",
-      smsReceiveMissing: "Android belum memberikan izin terima SMS, jadi pesan masuk baru tidak akan muncul langsung."
+      smsReceiveMissing: "Android belum memberikan izin terima SMS, jadi pesan masuk baru tidak akan muncul langsung.",
+      smsSendMissing: "Android belum memberikan izin kirim SMS, jadi balasan tidak dapat dikirim. Izinkan izin SMS di aplikasi PhoneBridge di Android.",
+      smsUnsupported: "Perangkat Android ini tidak mendukung pengiriman SMS.",
+      smsSending: "Mengirim melalui Android…",
+      smsRejected: "Ditolak oleh Android"
     },
     "zh-Hans": {
       smsStatusDelivered: "已送达",
@@ -318,7 +334,11 @@
       smsStatusRead: "已读",
       smsStatusUnread: "未读",
       smsReadMissing: "Android 尚未授予读取短信权限，因此无法同步会话。请在 Android 上的 PhoneBridge 应用中允许短信权限。",
-      smsReceiveMissing: "Android 尚未授予接收短信权限，因此新的来信不会实时显示。"
+      smsReceiveMissing: "Android 尚未授予接收短信权限，因此新的来信不会实时显示。",
+      smsSendMissing: "Android 尚未授予发送短信权限，因此无法发送回复。请在 Android 上的 PhoneBridge 应用中允许短信权限。",
+      smsUnsupported: "这台 Android 设备不支持发送短信。",
+      smsSending: "正在通过 Android 发送…",
+      smsRejected: "被 Android 拒绝"
     },
     tr: {
       smsStatusDelivered: "İletildi",
@@ -327,7 +347,11 @@
       smsStatusRead: "Okundu",
       smsStatusUnread: "Okunmadı",
       smsReadMissing: "Android SMS okuma iznini vermedi; bu yüzden konuşmalar eşitlenemiyor. Android’de PhoneBridge uygulamasında SMS izinlerini verin.",
-      smsReceiveMissing: "Android SMS alma iznini vermedi; bu yüzden yeni gelen mesajlar canlı görünmez."
+      smsReceiveMissing: "Android SMS alma iznini vermedi; bu yüzden yeni gelen mesajlar canlı görünmez.",
+      smsSendMissing: "Android SMS gönderme iznini vermedi; bu yüzden yanıtlar gönderilemiyor. Android’de PhoneBridge uygulamasında SMS izinlerini verin.",
+      smsUnsupported: "Bu Android cihazı SMS göndermeyi desteklemiyor.",
+      smsSending: "Android üzerinden gönderiliyor…",
+      smsRejected: "Android reddetti"
     },
     ur: {
       smsStatusDelivered: "ڈیلیور ہو گیا",
@@ -336,7 +360,11 @@
       smsStatusRead: "پڑھا گیا",
       smsStatusUnread: "نہیں پڑھا گیا",
       smsReadMissing: "Android نے SMS پڑھنے کی اجازت نہیں دی، اس لیے گفتگو ہم آہنگ نہیں ہو سکتیں۔ Android پر PhoneBridge ایپ میں SMS اجازتیں دیں۔",
-      smsReceiveMissing: "Android نے SMS وصول کرنے کی اجازت نہیں دی، اس لیے نئے آنے والے پیغامات لائیو نہیں دکھیں گے۔"
+      smsReceiveMissing: "Android نے SMS وصول کرنے کی اجازت نہیں دی، اس لیے نئے آنے والے پیغامات لائیو نہیں دکھیں گے۔",
+      smsSendMissing: "Android نے SMS بھیجنے کی اجازت نہیں دی، اس لیے جوابات نہیں بھیجے جا سکتے۔ Android پر PhoneBridge ایپ میں SMS اجازتیں دیں۔",
+      smsUnsupported: "یہ Android ڈیوائس SMS بھیجنے کی حمایت نہیں کرتی۔",
+      smsSending: "Android کے ذریعے بھیجا جا رہا ہے…",
+      smsRejected: "Android نے مسترد کیا"
     }
   };
   Object.keys(messageStatusCopy).forEach(function (language) {

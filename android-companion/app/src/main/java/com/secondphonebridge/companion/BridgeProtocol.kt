@@ -273,6 +273,7 @@ internal object BridgeProtocol {
         .put("read", context.checkSelfPermission(android.Manifest.permission.READ_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
         .put("receive", context.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
         .put("send", context.checkSelfPermission(android.Manifest.permission.SEND_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        .put("capable", context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY))
 
     private fun contactsSnapshot(context: Context): List<ContactRow> {
         val result = ArrayList<ContactRow>()

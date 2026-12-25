@@ -8,7 +8,7 @@
   const strings = DATA.strings;
   const wifiCopy = window.PhoneBridgeWifiCopy || {};
   const shellCopy = window.PhoneBridgeShellCopy || {};
-  const SHELL_VERSION = "1.8.1";
+  const SHELL_VERSION = "1.8.2";
   const wifiApi = window.PhoneBridgeWifi;
   const appView = document.getElementById("app-view");
   const tabbar = document.getElementById("tabbar");
@@ -605,7 +605,8 @@
     const smsAccess = packet.smsAccess && typeof packet.smsAccess === "object" ? {
       read: packet.smsAccess.read === true,
       receive: packet.smsAccess.receive === true,
-      send: packet.smsAccess.send === true
+      send: packet.smsAccess.send === true,
+      capable: packet.smsAccess.capable !== false
     } : null;
 
     const callAccess = packet.callAccess && typeof packet.callAccess === "object" ? {
@@ -646,7 +647,21 @@
       conversation.messages.forEach(function (message) {
         const existing = target.messages.find(function (item) { return item.id === message.id; });
         if (!existing) {
-          target.messages.push(message);
+          // Android's sent-SMS row has its own provider id; merge it into the provisional PWA
+          // bubble instead of showing the same reply twice.
+          const provisional = message.out ? target.messages.find(function (item) {
+            return item.out && String(item.id).indexOf("pwa-") === 0 && item.text === message.text &&
+              Math.abs(item.date - message.date) < 120000;
+          }) : null;
+          if (provisional) {
+            const previousId = provisional.id;
+            Object.assign(provisional, message);
+            provisional.deliveryState = null;
+            provisional.deliveryDetail = "";
+            removeLiveQueueEntry(previousId);
+          } else {
+            target.messages.push(message);
+          }
           return;
         }
         existing.text = message.text;
@@ -692,7 +707,13 @@
         };
         live.conversations.unshift(conversation);
       }
-      if (!conversation.messages.some(function (item) { return item.id === message.id; })) {
+      const alreadySynced = message.out && conversation.messages.some(function (item) {
+        return item.out && String(item.id).indexOf("pwa-") !== 0 && item.text === message.text &&
+          Math.abs(item.date - message.date) < 120000;
+      });
+      if (alreadySynced) {
+        removeLiveQueueEntry(message.id);
+      } else if (!conversation.messages.some(function (item) { return item.id === message.id; })) {
         conversation.messages.push(message);
       }
       sortLiveMessages(conversation);
@@ -726,6 +747,56 @@
       if (message) return { conversation: conversation, message: message };
     }
     return null;
+  }
+
+  // Applies Android's acknowledged SMS state to the provisional PWA bubble. Returns true when
+  // the message list changed, so callers can avoid an unnecessary re-render.
+  function applySmsResult(message, silent) {
+    const id = String(message.messageID || "");
+    const status = String(message.status || "");
+    const found = id ? findLiveMessage(id) : null;
+    if (status === "queued") {
+      if (!found) return false;
+      found.message.deliveryState = "queued";
+      found.message.deliveryDetail = "";
+      if (message.simID) found.message.sentSimID = String(message.simID);
+      upsertLiveQueue(queueEntryFor(found.conversation, found.message));
+      if (!silent) render();
+      return true;
+    }
+    if (status === "sent") {
+      if (found) {
+        found.message.deliveryState = null;
+        found.message.deliveryDetail = "";
+        if (message.simID) found.message.sentSimID = String(message.simID);
+        if (message.date) found.message.date = androidDate(message.date);
+        removeLiveQueueEntry(found.message.id);
+        state.live.lastSync = Date.now();
+        if (!silent) {
+          render();
+          showToast(t("smsSentToast"));
+        }
+        return true;
+      }
+      if (!silent && message.phone && message.text) {
+        appendLiveIncoming(message, true);
+        showToast(t("smsSentToast"));
+        return true;
+      }
+      return false;
+    }
+    if (status === "failed" || status === "rejected") {
+      if (!found) return false;
+      found.message.deliveryState = status;
+      found.message.deliveryDetail = String(message.detail || "");
+      upsertLiveQueue(queueEntryFor(found.conversation, found.message));
+      if (!silent) {
+        render();
+        showToast(message.detail || t(status === "rejected" ? "smsRejected" : "liveSendFailed"));
+      }
+      return true;
+    }
+    return false;
   }
 
   function handleLiveMessage(message) {
@@ -768,18 +839,22 @@
       return;
     }
     if (message.type === "sms.sent") {
-      const found = message.messageID ? findLiveMessage(String(message.messageID)) : null;
-      if (found) {
-        found.message.deliveryState = null;
-        found.message.date = androidDate(message.date);
-        removeLiveQueueEntry(found.message.id);
-        state.live.lastSync = Date.now();
-        render();
-        showToast(t("smsSentToast"));
-        return;
-      }
+      if (message.messageID && applySmsResult(Object.assign({}, message, { status: "sent" }), false)) return;
       appendLiveIncoming(message, true);
       showToast(t("smsSentToast"));
+      return;
+    }
+    if (message.type === "sms.result") {
+      applySmsResult(message, false);
+      return;
+    }
+    if (message.type === "sms.statuses") {
+      const statuses = Array.isArray(message.statuses) ? message.statuses : [];
+      let changed = false;
+      statuses.forEach(function (entry) {
+        if (entry && applySmsResult(entry, true)) changed = true;
+      });
+      if (changed) render();
       return;
     }
     if (message.type === "sms.received") {
@@ -872,7 +947,8 @@
       if (message.messageID) {
         const found = findLiveMessage(String(message.messageID));
         if (found) {
-          found.message.deliveryState = "failed";
+          found.message.deliveryState = message.rejected === true ? "rejected" : "failed";
+          found.message.deliveryDetail = String(message.detail || "");
           upsertLiveQueue(queueEntryFor(found.conversation, found.message));
         }
       }
@@ -1015,8 +1091,17 @@
       showToast(t("connectToSend"));
       return false;
     }
+    const access = state.live.smsAccess;
+    if (access && access.capable === false) {
+      showToast(t("smsUnsupported"));
+      return false;
+    }
+    if (access && access.send === false) {
+      showToast(t("smsSendMissing"));
+      return false;
+    }
     const messageID = "pwa-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-    const message = { id: messageID, text: text, out: true, date: Date.now(), deliveryState: "waiting" };
+    const message = { id: messageID, text: text, out: true, date: Date.now(), deliveryState: "waiting", deliveryDetail: "" };
     conversation.messages.push(message);
     upsertLiveQueue(queueEntryFor(conversation, message));
     render();
@@ -1031,7 +1116,17 @@
       showToast(t("connectToSend"));
       return;
     }
+    const access = state.live.smsAccess;
+    if (access && access.capable === false) {
+      showToast(t("smsUnsupported"));
+      return;
+    }
+    if (access && access.send === false) {
+      showToast(t("smsSendMissing"));
+      return;
+    }
     found.message.deliveryState = "waiting";
+    found.message.deliveryDetail = "";
     found.message.date = Date.now();
     upsertLiveQueue(queueEntryFor(found.conversation, found.message));
     render();
@@ -1500,8 +1595,13 @@
     const access = state.live.smsAccess;
     if (!access) return "";
     const parts = [];
-    if (access.read === false) parts.push(t("smsReadMissing"));
-    if (access.receive === false) parts.push(t("smsReceiveMissing"));
+    if (access.capable === false) {
+      parts.push(t("smsUnsupported"));
+    } else {
+      if (access.read === false) parts.push(t("smsReadMissing"));
+      if (access.receive === false) parts.push(t("smsReceiveMissing"));
+      if (access.send === false) parts.push(t("smsSendMissing"));
+    }
     if (!parts.length) return "";
     return '<aside class="notice-card" role="status"><span aria-hidden="true">!</span><p>' + esc(parts.join(" ")) + '</p></aside>';
   }
@@ -1559,8 +1659,13 @@
         let status = "";
         if (message.out) {
           if (state.sampleMode) status = '<small>' + esc(t("sampleOnly")) + '</small>';
-          else if (message.deliveryState === "waiting") status = '<small>' + esc(t("waitingToSend")) + '</small>';
-          else if (message.deliveryState === "failed") status = '<small><button type="button" class="text-button" data-action="retry-message" data-id="' + esc(message.id) + '">' + esc(t("failedToSend")) + '</button></small>';
+          else if (["waiting", "queued", "rejected", "failed"].includes(message.deliveryState)) {
+            const label = message.deliveryState === "waiting" ? t("waitingToSend") :
+              message.deliveryState === "queued" ? t("smsSending") :
+              message.deliveryState === "rejected" ? t("smsRejected") : t("smsStatusFailed");
+            const detail = message.deliveryDetail ? " — " + message.deliveryDetail : "";
+            status = '<small>' + esc(label + detail) + ' <button type="button" class="text-button" data-action="retry-message" data-id="' + esc(message.id) + '">' + esc(t("retry")) + '</button></small>';
+          }
           else if (message.delivery === "complete") status = '<small>' + esc(t("smsStatusDelivered")) + '</small>';
           else if (message.delivery === "pending") status = '<small>' + esc(t("smsStatusPending")) + '</small>';
           else if (message.delivery === "failed") status = '<small>' + esc(t("smsStatusFailed")) + '</small>';
