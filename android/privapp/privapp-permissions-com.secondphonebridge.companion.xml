@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Privileged-permission allowlist for the PhoneBridge companion when it is installed as a
+  privileged app (/system/priv-app/SecondPhoneBridge/) on a rooted or custom-ROM device.
+
+  Android grants CAPTURE_AUDIO_OUTPUT only to platform-signed or whitelisted privileged apps.
+  With this file in /system/etc/permissions/ the companion's call-audio probe reports twoWay
+  and the iPhone can send microphone audio into the cellular call.
+-->
+<permissions>
+    <privapp-permissions package="com.secondphonebridge.companion">
+        <permission name="android.permission.CAPTURE_AUDIO_OUTPUT"/>
+    </privapp-permissions>
+</permissions>
