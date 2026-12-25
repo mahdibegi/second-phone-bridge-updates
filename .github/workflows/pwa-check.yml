@@ -20,9 +20,9 @@ on:
       - "icons/**"
       - "tests/pwa-smoke.test.js"
       - "tests/signaling-server.test.js"
-      - "android-companion/app/build.gradle.kts"
-      - "android-companion/app/src/main/java/com/secondphonebridge/companion/WifiPeerEndpoint.kt"
-      - "android-companion/app/src/main/AndroidManifest.xml"
+      - "android/app/build.gradle.kts"
+      - "android/app/src/main/java/com/secondphonebridge/companion/WifiPeerEndpoint.kt"
+      - "android/app/src/main/AndroidManifest.xml"
       - ".github/workflows/pwa-check.yml"
   pull_request:
     paths:
@@ -43,9 +43,9 @@ on:
       - "icons/**"
       - "tests/pwa-smoke.test.js"
       - "tests/signaling-server.test.js"
-      - "android-companion/app/build.gradle.kts"
-      - "android-companion/app/src/main/java/com/secondphonebridge/companion/WifiPeerEndpoint.kt"
-      - "android-companion/app/src/main/AndroidManifest.xml"
+      - "android/app/build.gradle.kts"
+      - "android/app/src/main/java/com/secondphonebridge/companion/WifiPeerEndpoint.kt"
+      - "android/app/src/main/AndroidManifest.xml"
       - ".github/workflows/pwa-check.yml"
   workflow_dispatch:
 

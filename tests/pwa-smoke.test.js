@@ -54,9 +54,9 @@ test("every supported language describes the shell status", () => {
 });
 
 test("release signing secrets are explicit and are not cached with a default password", () => {
-  const gradle = read(path.join("android-companion", "app", "build.gradle.kts"));
+  const gradle = read(path.join("android", "app", "build.gradle.kts"));
   const workflow = read(path.join(".github", "workflows", "android-companion.yml"));
-  const script = read(path.join("android-companion", "scripts", "make-release-keystore.sh"));
+  const script = read(path.join("android", "scripts", "make-release-keystore.sh"));
   assert.match(gradle, /System\.getenv\("SPB_KEYSTORE_PASSWORD"\)/);
   assert.doesNotMatch(gradle, /storePassword\s*=\s*System\.getenv\([^\n]+\)\s*\?:\s*"secondphonebridge"/);
   assert.match(workflow, /SPB_KEYSTORE_BASE64/);
@@ -65,10 +65,10 @@ test("release signing secrets are explicit and are not cached with a default pas
 });
 
 test("Bluetooth file transfer protocol requires ordered chunks and a final hash", () => {
-  const swift = read(path.join("Second Phone Bridge", "BridgeModels.swift"));
-  const fileSupport = read(path.join("Second Phone Bridge", "FileTransfers.swift"));
-  const android = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeService.kt"));
-  const receiver = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "IncomingFileTransfer.kt"));
+  const swift = read(path.join("ios", "Second Phone Bridge", "BridgeModels.swift"));
+  const fileSupport = read(path.join("ios", "Second Phone Bridge", "FileTransfers.swift"));
+  const android = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeService.kt"));
+  const receiver = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "IncomingFileTransfer.kt"));
   assert.match(swift, /fileHash: FileTransferSupport\.sha256Hex\(payload\)/);
   assert.match(fileSupport, /static func sha256Hex/);
   assert.match(android, /packet\.optString\("fileHash"\)/);
@@ -80,10 +80,10 @@ test("Bluetooth file transfer protocol requires ordered chunks and a final hash"
 });
 
 test("Android SMS works with its own permissions instead of the default-SMS role", () => {
-  const protocol = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeProtocol.kt"));
-  const service = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeService.kt"));
-  const activity = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "MainActivity.kt"));
-  const manifest = read(path.join("android-companion", "app", "src", "main", "AndroidManifest.xml"));
+  const protocol = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeProtocol.kt"));
+  const service = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeService.kt"));
+  const activity = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "MainActivity.kt"));
+  const manifest = read(path.join("android", "app", "src", "main", "AndroidManifest.xml"));
   assert.doesNotMatch(protocol, /getDefaultSmsPackage/);
   assert.doesNotMatch(service, /getDefaultSmsPackage/);
   assert.doesNotMatch(activity, /RoleManager|ROLE_SMS/);
@@ -94,7 +94,7 @@ test("Android SMS works with its own permissions instead of the default-SMS role
 });
 
 test("Android sync deduplicates contacts and uses stable contact IDs for photos", () => {
-  const protocol = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeProtocol.kt"));
+  const protocol = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeProtocol.kt"));
   assert.match(protocol, /CONTACT_ID/);
   assert.match(protocol, /picks\[row\.id\]/);
   assert.match(protocol, /contactLookup\(/);
@@ -105,7 +105,7 @@ test("Android sync deduplicates contacts and uses stable contact IDs for photos"
 test("The authenticated Wi-Fi channel carries real phone data and files", () => {
   const transport = read("wifi-transport.js");
   const app = read("app.js");
-  const endpoint = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
+  const endpoint = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
   assert.match(transport, /async sendAppMessage/);
   assert.match(transport, /"bridge\.fragment"/);
   assert.match(app, /type: "sync\.request"/);
@@ -284,7 +284,7 @@ test("pairing expiry is judged by Android's clock and the service uses server-si
   const transport = read("wifi-transport.js");
   assert.match(transport, /verifyPairingQr/);
   assert.doesNotMatch(transport, /android\.expiresAt\s*<=\s*Date\.now\(\)/, "the iPhone clock must not reject the Android QR");
-  const endpoint = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
+  const endpoint = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
   assert.match(endpoint, /PAIRING_TTL_MS = 120_000L/);
   assert.doesNotMatch(endpoint, /offer\.optLong\("expiresAt"\)\s+in/, "Android must not compare the iPhone timestamp with its own clock");
 });
@@ -334,7 +334,7 @@ test("Wi-Fi pairing scans one Android QR on iPhone and removes the Android scann
   assert.equal("wifiOfferReady" in wifiCopy.en, false);
   assert.equal("wifiConsent" in wifiCopy.en, false);
 
-  const endpoint = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
+  const endpoint = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
   assert.match(endpoint, /private const val PROTOCOL = "PhoneBridge\.WebRTC\.v1"/);
   assert.match(endpoint, /PAIRING_TTL_MS = 120_000L/);
   assert.match(endpoint, /signalRequest\(pairing, "offer", "GET"\)/);
@@ -342,16 +342,16 @@ test("Wi-Fi pairing scans one Android QR on iPhone and removes the Android scann
   assert.match(endpoint, /PeerConnection\.RTCConfiguration\(emptyList\(\)\)/);
   assert.doesNotMatch(endpoint, /publishAnswerQr|IntentIntegrator|approvalForCurrentOffer/);
 
-  const androidBuild = read(path.join("android-companion", "app", "build.gradle.kts"));
+  const androidBuild = read(path.join("android", "app", "build.gradle.kts"));
   assert.match(androidBuild, /https:\/\/second-phone-bridge-oanz\.freemilk\.app\/api\/v1/);
   assert.match(androidBuild, /buildConfigField\("String", "SIGNALING_BASE_URL"/);
 
-  const manifest = read(path.join("android-companion", "app", "src", "main", "AndroidManifest.xml"));
+  const manifest = read(path.join("android", "app", "src", "main", "AndroidManifest.xml"));
   assert.doesNotMatch(manifest, /android\.permission\.CAMERA|WifiQrScannerActivity/);
-  const androidCopy = read(path.join("android-companion", "app", "src", "main", "res", "values", "strings.xml"));
+  const androidCopy = read(path.join("android", "app", "src", "main", "res", "values", "strings.xml"));
   assert.match(androidCopy, /scan this QR once\. Check the Android name and key fingerprint on the iPhone, then approve there/);
   assert.match(androidCopy, /Show one-time Wi-Fi QR/);
-  const androidUi = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "MainActivity.kt"));
+  const androidUi = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "MainActivity.kt"));
   assert.match(androidUi, /R\.string\.wifi_show_qr/);
   assert.match(androidUi, /showWifiPairingDialog\(current\)/);
   assert.doesNotMatch(androidCopy, /scan the offer shown by the iPhone|answer QR/i);
@@ -368,11 +368,11 @@ test("ICE failure names the addresses Android offered and the hotspot limitation
   );
   assert.deepEqual(wifiProtocol.hostCandidateAddresses(""), []);
 
-  const endpoint = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
+  const endpoint = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
   assert.match(endpoint, /setNetworkChangeDetectorFactory/);
   assert.match(endpoint, /HotspotNetworkDetector/);
   assert.match(endpoint, /hostCandidateAddresses\(sdp\)/);
-  const detector = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "HotspotNetworkDetector.kt"));
+  const detector = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "HotspotNetworkDetector.kt"));
   assert.match(detector, /NetworkMonitorAutoDetect/);
   assert.match(detector, /CONNECTION_WIFI/);
   assert.match(detector, /getActiveNetworkList/);
@@ -391,7 +391,7 @@ test("live message sync keeps stable ids, merges incremental updates and reports
   assert.match(app, /smsStatusDelivered/);
   assert.match(app, /smsReadMissing/);
 
-  const companion = path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
+  const companion = path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
   const protocol = read(path.join(companion, "BridgeProtocol.kt"));
   assert.match(protocol, /fun conversationsJson\(context: Context, newerThanMillis: Long\? = null\)/);
   assert.match(protocol, /fun smsAccessJson/);
@@ -417,7 +417,7 @@ test("live message sync keeps stable ids, merges incremental updates and reports
 
 test("call sync includes SIM and presentation details and only offers supported call controls", () => {
   const app = read("app.js");
-  const companion = path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
+  const companion = path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
   const protocol = read(path.join(companion, "BridgeProtocol.kt"));
   const endpoint = read(path.join(companion, "WifiPeerEndpoint.kt"));
   const receivers = read(path.join(companion, "BridgeReceivers.kt"));
@@ -474,7 +474,7 @@ test("incoming Wi-Fi packets are decrypted one at a time so fragment bursts keep
 
 test("SMS replies are validated, acknowledged, queued across interruption and retried without duplicates", () => {
   const app = read("app.js");
-  const companion = path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
+  const companion = path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
   const protocol = read(path.join(companion, "BridgeProtocol.kt"));
   const endpoint = read(path.join(companion, "WifiPeerEndpoint.kt"));
   const receivers = read(path.join(companion, "BridgeReceivers.kt"));

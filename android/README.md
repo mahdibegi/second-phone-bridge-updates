@@ -37,7 +37,7 @@ stored in source. For a local signing key, set `SPB_KEYSTORE_PASSWORD` before ru
 then use the same password for the build (or provide `SPB_KEY_PASSWORD` separately):
 
 ```bash
-cd android-companion
+cd android
 SPB_KEYSTORE_PASSWORD="$YOUR_SECRET" ./scripts/make-release-keystore.sh
 SPB_KEYSTORE_PASSWORD="$YOUR_SECRET" ./gradlew :app:assembleRelease
 ```
@@ -47,7 +47,7 @@ For a signed GitHub Actions artifact, configure `SPB_KEYSTORE_BASE64`, `SPB_KEYS
 a generated signing key. Without those secrets it still builds and uploads unsigned release outputs
 and the debug APK. `./gradlew :app:assembleDebug` writes a debug APK that can be installed directly.
 
-Pushing a change under `android-companion/` makes GitHub Actions run tests and build APK/AAB outputs;
+Pushing a change under `android/` makes GitHub Actions run tests and build APK/AAB outputs;
 the artifacts can be downloaded from the run without a Mac.
 
 ## Call audio

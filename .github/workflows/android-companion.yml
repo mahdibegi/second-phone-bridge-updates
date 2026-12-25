@@ -3,11 +3,11 @@ name: Android companion
 on:
   push:
     paths:
-      - "android-companion/**"
-      - ".github/workflows/android-companion.yml"
+      - "android/**"
+      - ".github/workflows/android.yml"
   pull_request:
     paths:
-      - "android-companion/**"
+      - "android/**"
   workflow_dispatch:
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: android-companion
+        working-directory: android
     steps:
       - uses: actions/checkout@v4
 
@@ -62,9 +62,9 @@ jobs:
         with:
           name: second-phone-bridge-android
           path: |
-            android-companion/app/build/outputs/apk/release/app-release*.apk
-            android-companion/app/build/outputs/apk/debug/app-debug.apk
-            android-companion/app/build/outputs/bundle/release/app-release.aab
+            android/app/build/outputs/apk/release/app-release*.apk
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
 
   launch-diagnostics:
@@ -87,7 +87,7 @@ jobs:
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null
 
       - name: Build the debug APK
-        working-directory: android-companion
+        working-directory: android
         run: bash ./gradlew --no-daemon :app:assembleDebug
 
       - name: Install and launch on an Android 12 emulator
@@ -98,7 +98,7 @@ jobs:
           arch: x86_64
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
-            adb install -r android-companion/app/build/outputs/apk/debug/app-debug.apk
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
             adb logcat -c
             adb shell am start -W -n com.secondphonebridge.companion/.MainActivity || true
             sleep 12
@@ -134,7 +134,7 @@ jobs:
 
       - name: Gate publication on the stable debug signing key
         id: release_gate
-        run: echo "publish=$([ -f android-companion/keystore/debug.keystore ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+        run: echo "publish=$([ -f android/keystore/debug.keystore ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Select the signed debug APK and compute its checksum
         if: steps.release_gate.outputs.publish == 'true'
@@ -143,7 +143,7 @@ jobs:
           [ -n "$apk_path" ] || { echo "No signed debug APK was produced"; exit 1; }
           cp "$apk_path" second-phone-bridge-android.apk
           sha256sum second-phone-bridge-android.apk | awk '{print $1}' > second-phone-bridge-android.apk.sha256
-          version="$(grep -o 'versionName = "[^"]*"' android-companion/app/build.gradle.kts | sed 's/.*"\(.*\)"/\1/')"
+          version="$(grep -o 'versionName = "[^"]*"' android/app/build.gradle.kts | sed 's/.*"\(.*\)"/\1/')"
           echo "version=$version" >> "$GITHUB_ENV"
 
       - name: Publish the latest release

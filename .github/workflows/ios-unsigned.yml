@@ -3,7 +3,7 @@ name: iOS unsigned IPA
 on:
   push:
     paths:
-      - "Second Phone Bridge/**"
+      - "ios/**"
       - ".github/workflows/ios-unsigned.yml"
   workflow_dispatch:
 
@@ -17,7 +17,7 @@ jobs:
         run: |
           set +e
           xcodebuild \
-            -project "Second Phone Bridge.xcodeproj" \
+            -project "ios/Second Phone Bridge.xcodeproj" \
             -scheme "Second Phone Bridge" \
             -configuration Release \
             -sdk iphoneos \

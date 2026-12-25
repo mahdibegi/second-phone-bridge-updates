@@ -108,7 +108,7 @@ apps cannot hold it.
 
 ## Get the built packages
 
-GitHub Actions builds the app on every change under `android-companion/`:
+GitHub Actions builds the app on every change under `android/`:
 
 - Workflow: `https://github.com/mahdibegi/second-phone-bridge/actions/workflows/android-companion.yml`
 - Open the newest green run, scroll to **Artifacts**, and download
@@ -124,7 +124,7 @@ secrets it produces unsigned release artifacts.
 Build it yourself instead, with a JDK 17 and the Android SDK 35 installed:
 
 ```bash
-cd android-companion
+cd android
 SPB_KEYSTORE_PASSWORD="$YOUR_SECRET" ./scripts/make-release-keystore.sh
 SPB_KEYSTORE_PASSWORD="$YOUR_SECRET" ./gradlew :app:testDebugUnitTest :app:assembleRelease :app:assembleDebug :app:bundleRelease
 ```

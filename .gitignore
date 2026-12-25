@@ -4,11 +4,11 @@ build/
 DerivedData/
 
 # Android companion build output and local SDK/signing files
-android-companion/.gradle/
-android-companion/local.properties
-android-companion/keystore/
-android-companion/app/build/
-# The Gradle wrapper binary is fetched by CI; keeping it out of the
-# published site avoids shipping a jar with the static page.
-android-companion/gradle/wrapper/gradle-wrapper.jar
-android-companion/gradlew.bat
+android/.gradle/
+android/local.properties
+# Local SDK/signing files — keep the committed stable debug key, ignore everything else
+android/keystore/*
+!android/keystore/debug.keystore
+android/app/build/
+# The Gradle wrapper files stay tracked: CI's ./gradlew needs them and they were
+# committed before this rule existed.
