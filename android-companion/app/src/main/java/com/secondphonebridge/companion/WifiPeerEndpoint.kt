@@ -14,6 +14,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.DataChannel
 import org.webrtc.MediaConstraints
+import org.webrtc.NetworkChangeDetectorFactory
+import org.webrtc.NetworkMonitor
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.SdpObserver
@@ -158,6 +160,16 @@ internal object WifiPairingProtocol {
         return mac.doFinal(message)
     }
 
+    fun hostCandidateAddresses(sdp: String): List<String> {
+        val pattern = Regex("""^a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ host\b""")
+        val addresses = mutableListOf<String>()
+        sdp.lineSequence().forEach { line ->
+            val address = pattern.find(line)?.groupValues?.getOrNull(1)
+            if (address != null && address !in addresses) addresses.add(address)
+        }
+        return addresses
+    }
+
     fun constantTimeEquals(first: ByteArray, second: ByteArray): Boolean = MessageDigest.isEqual(first, second)
 
     private fun derToRaw(der: ByteArray): ByteArray {
@@ -207,6 +219,8 @@ internal class WifiPeerEndpoint(
     private companion object {
         /// PeerConnectionFactory.initialize() may only run once per process.
         @Volatile private var globalsReady = false
+        /// NetworkMonitor accepts its detector factory once, before monitoring starts.
+        @Volatile private var detectorFactoryInstalled = false
         const val APP_FRAGMENT_BYTES = 12_000
         const val MAX_APP_MESSAGE_BYTES = 4 * 1024 * 1024
         val APP_MESSAGE_TYPES = setOf(
@@ -255,6 +269,7 @@ internal class WifiPeerEndpoint(
     private var gatheringTimeout: Runnable? = null
     private var authenticationTimeout: Runnable? = null
     @Volatile private var pendingAnswer = false
+    @Volatile private var localCandidateAddresses: List<String> = emptyList()
 
     @Synchronized
     fun startPairing(): String {
@@ -504,6 +519,7 @@ internal class WifiPeerEndpoint(
             // initialize() is process-wide and must run exactly once; the service can be restarted
             // after stop() disposed the previous factory, and a second call is not allowed.
             if (!globalsReady) {
+                installHotspotNetworkDetector()
                 PeerConnectionFactory.initialize(
                     PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions()
                 )
@@ -518,7 +534,7 @@ internal class WifiPeerEndpoint(
             override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
                 if (state == PeerConnection.IceConnectionState.FAILED || state == PeerConnection.IceConnectionState.CLOSED) {
-                    handler.post { if (peerConnection != null) fail("Direct Wi-Fi connection was lost") }
+                    handler.post { if (peerConnection != null) fail(directLinkFailure()) }
                 }
                 if (state == PeerConnection.IceConnectionState.DISCONNECTED) {
                     handler.postDelayed({
@@ -543,6 +559,25 @@ internal class WifiPeerEndpoint(
         }) ?: throw IllegalStateException("Could not start the Android WebRTC peer")
     }
 
+    private fun installHotspotNetworkDetector() {
+        if (detectorFactoryInstalled) return
+        NetworkMonitor.getInstance().setNetworkChangeDetectorFactory(
+            NetworkChangeDetectorFactory { detectorObserver, detectorContext ->
+                HotspotNetworkDetector(detectorObserver, detectorContext)
+            }
+        )
+        detectorFactoryInstalled = true
+    }
+
+    private fun directLinkFailure(): String {
+        val offers = localCandidateAddresses.take(4).joinToString(", ")
+        return if (offers.isBlank()) {
+            "Direct Wi-Fi connection failed before Android offered a network address. Both phones must share the same Wi-Fi network."
+        } else {
+            "Direct Wi-Fi connection failed: the iPhone got no reply from Android at $offers. Both phones must share the same Wi-Fi network or the iPhone's Personal Hotspot."
+        }
+    }
+
     private fun publishAnswer() {
         if (!pendingAnswer) return
         val current = offerContext ?: return
@@ -556,6 +591,8 @@ internal class WifiPeerEndpoint(
         }
         gatheringTimeout?.let(handler::removeCallbacks)
         gatheringTimeout = null
+        localCandidateAddresses = WifiPairingProtocol.hostCandidateAddresses(sdp)
+        val offers = localCandidateAddresses.take(4).joinToString(", ")
         val androidKey = WifiPairingProtocol.encode(BridgeProtocol.rawPublicKey(identity.keyPair.public))
         val answerExpires = System.currentTimeMillis() + WifiPairingProtocol.SIGNAL_TTL_MS
         val answer = JSONObject()
@@ -585,7 +622,8 @@ internal class WifiPeerEndpoint(
                 signalRequest(pairing, "answer", "POST", JSONObject().put("answer", answer))
                 handler.post {
                     if (!authenticated && offerContext?.pairingId == current.pairingId) {
-                        service.updateWifiStatus("Signed answer sent; establishing the direct encrypted channel…", false)
+                        val offerNote = if (offers.isBlank()) "" else " (Android offers $offers)"
+                        service.updateWifiStatus("Signed answer sent$offerNote; establishing the direct encrypted channel…", false)
                     }
                 }
             } catch (error: Exception) {
@@ -1146,6 +1184,7 @@ internal class WifiPeerEndpoint(
         authenticated = false
         sentSequence = 0
         receivedSequence = 0
+        localCandidateAddresses = emptyList()
         synchronized(fragmentLock) { fragments.clear() }
         incomingFiles.clear()
         if (clearStatus) service.updateWifiStatus("Secure Wi-Fi link disconnected", false)

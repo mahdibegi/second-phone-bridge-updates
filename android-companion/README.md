@@ -9,7 +9,7 @@ available for supported native-app features.
 
 ## What it needs
 
-- Android 10 (API 29) or newer. Wi-Fi pairing needs both phones on the same reachable Wi-Fi network and Android internet access for HTTPS signaling. The iPhone scans the Android QR once; Android does not need camera permission. Bluetooth LE is optional and used only for the legacy native-iPhone workflow.
+- Android 10 (API 29) or newer. Wi-Fi pairing needs both phones on the same reachable Wi-Fi network and Android internet access for HTTPS signaling. The iPhone's Personal Hotspot works because Android joins it as a client; when the Android phone hosts its own hotspot, the companion also advertises that hotspot interface to WebRTC as an extra host candidate, though the iPhone's hotspot remains the more reliable choice. The iPhone scans the Android QR once; Android does not need camera permission. Bluetooth LE is optional and used only for the legacy native-iPhone workflow.
 - The Android home screen puts secure Wi-Fi pairing first and keeps the legacy Bluetooth connection controls available below it. Settings explains permissions, direct SMS grants, Bluetooth identity reset, locally received files, and in-app updates.
 - In-app updates check the public GitHub release channel and, when a newer build is available, download it and hand it to Android's installer. The system installer still asks the user to confirm the install.
 - Wi-Fi pairing uses the iPhone camera for one signed Android QR scan, then exchanges signed WebRTC offer/answer data automatically through a same-origin HTTPS signaling service. A short-lived Redis room holds signaling when configured; the WebRTC data channel is direct and end-to-end encrypted, with no STUN, TURN or payload relay. Bluetooth, contacts, call log, and phone-state permissions remain for their existing companion features. SMS read/receive/send permissions are requested for SMS sync and replies; phone-call control and microphone access are separate optional grants; notification permission is optional.
@@ -18,7 +18,7 @@ available for supported native-app features.
 
 ## Pair with the iPhone PWA over Wi-Fi
 
-1. Connect both phones to the same trusted Wi-Fi network and open the PWA on the iPhone.
+1. Connect both phones to the same trusted Wi-Fi network. If you use a hotspot, let the iPhone share its Personal Hotspot and connect the Android phone to it; the Android phone's own hotspot is also advertised now, but the iPhone hotspot avoids the extra hop. Open the PWA on the iPhone.
 2. On Android, tap the Wi-Fi pairing QR button. In the PWA, choose Pair / reconnect and scan that one-time QR.
 3. On the iPhone, verify the Android name and key fingerprint, then approve. Android automatically receives the signed offer and publishes its signed answer through HTTPS; neither phone scans a second QR.
 4. Keep the PWA open while the direct WebRTC connection authenticates. Both phones report connected only after the mutual authentication proof succeeds.

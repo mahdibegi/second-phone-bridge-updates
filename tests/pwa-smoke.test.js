@@ -319,3 +319,24 @@ test("Wi-Fi pairing scans one Android QR on iPhone and removes the Android scann
   assert.match(androidUi, /showWifiPairingDialog\(current\)/);
   assert.doesNotMatch(androidCopy, /scan the offer shown by the iPhone|answer QR/i);
 });
+
+test("ICE failure names the addresses Android offered and the hotspot limitation", () => {
+  const transport = read("wifi-transport.js");
+  assert.match(transport, /function hostCandidateAddresses/);
+  assert.match(transport, /this\.androidAddresses = hostCandidateAddresses\(answer\.sdp\)/);
+  assert.match(transport, /Personal Hotspot/);
+  assert.deepEqual(
+    wifiProtocol.hostCandidateAddresses("v=0\r\na=candidate:1 1 udp 2122260223 192.168.43.1 54400 typ host generation 0\r\na=candidate:2 1 udp 1686052607 203.0.113.5 3478 typ srflx raddr 192.168.43.1 rport 54400"),
+    ["192.168.43.1"]
+  );
+  assert.deepEqual(wifiProtocol.hostCandidateAddresses(""), []);
+
+  const endpoint = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
+  assert.match(endpoint, /setNetworkChangeDetectorFactory/);
+  assert.match(endpoint, /HotspotNetworkDetector/);
+  assert.match(endpoint, /hostCandidateAddresses\(sdp\)/);
+  const detector = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "HotspotNetworkDetector.kt"));
+  assert.match(detector, /NetworkMonitorAutoDetect/);
+  assert.match(detector, /CONNECTION_WIFI/);
+  assert.match(detector, /getActiveNetworkList/);
+});

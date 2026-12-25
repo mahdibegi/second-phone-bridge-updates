@@ -163,6 +163,15 @@
     return "invalid";
   }
 
+  function hostCandidateAddresses(sdp) {
+    const addresses = [];
+    String(sdp || "").split(/\r?\n/).forEach((line) => {
+      const match = /^a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ host\b/.exec(line);
+      if (match && addresses.indexOf(match[1]) < 0) addresses.push(match[1]);
+    });
+    return addresses;
+  }
+
   class WifiTransport {
     constructor(onChange, onMessage) {
       this.onChange = onChange || function () {};
@@ -172,6 +181,7 @@
       this.identity = null;
       this.pairedAndroid = null;
       this.androidQr = null;
+      this.androidAddresses = [];
       this.pairingToken = null;
       this.pendingOffer = null;
       this.peer = null;
@@ -435,6 +445,7 @@
       const signedBytes = makeSignatureBytes("answer", current.pairingId, current.token, current.androidKey, current.clientKey, current.clientAgreeKey, answer.expiresAt, current.clientName, answer.sdp, digest);
       const verified = await root.crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, androidKey, fromBase64url(answer.signature), signedBytes);
       if (!verified) throw new Error("The Android answer signature is invalid");
+      this.androidAddresses = hostCandidateAddresses(answer.sdp);
       this.setPhase("authenticating");
       await this.peer.setRemoteDescription({ type: "answer", sdp: answer.sdp });
       return true;
@@ -444,11 +455,24 @@
       this.channel = channel;
       channel.onopen = () => this.beginAuthentication();
       channel.onmessage = (event) => this.handleMessage(event.data);
-      channel.onerror = () => this.fail("The direct Wi-Fi data channel failed" + (this.peer ? " (connection " + this.peer.connectionState + ", ICE " + this.peer.iceConnectionState + ")" : ""));
+      channel.onerror = () => {
+        const states = this.peer ? " (connection " + this.peer.connectionState + ", ICE " + this.peer.iceConnectionState + ")" : "";
+        if (this.phase === "connected") this.fail("The direct Wi-Fi data channel failed" + states);
+        else this.fail(this.directWiFiFailure() + states);
+      };
       channel.onclose = () => {
         if (this.phase === "connected" || this.phase === "authenticating") this.fail("The secure Wi-Fi data channel closed");
       };
       if (channel.readyState === "open") this.beginAuthentication();
+    }
+
+    directWiFiFailure() {
+      const addresses = this.androidAddresses.slice(0, 4);
+      const offered = addresses.length
+        ? "Android offered " + addresses.join(", ") + " but this iPhone got no reply there."
+        : "Android's direct answer offered no network address.";
+      return "Direct Wi-Fi ICE negotiation failed. " + offered +
+        " If this iPhone is connected to the Android phone's own hotspot, connect Android to the iPhone's Personal Hotspot instead, or join both phones to the same Wi-Fi router.";
     }
 
     async beginAuthentication() {
@@ -643,7 +667,11 @@
     }
 
     handlePeerState(state) {
-      if (state === "failed" || state === "closed") this.fail("The direct Wi-Fi connection was lost");
+      if (state === "failed") {
+        this.fail(this.phase === "connected" ? "The direct Wi-Fi connection was lost" : this.directWiFiFailure());
+      } else if (state === "closed") {
+        this.fail("The direct Wi-Fi connection was lost");
+      }
       if (state === "disconnected") {
         if (this.disconnectTimer) root.clearTimeout(this.disconnectTimer);
         this.disconnectTimer = root.setTimeout(() => {
@@ -656,7 +684,7 @@
     }
 
     handleIceState(state) {
-      if (state === "failed") this.fail("Direct Wi-Fi ICE negotiation failed. Check that both phones share an unrestricted Wi-Fi network.");
+      if (state === "failed") this.fail(this.directWiFiFailure());
     }
 
     deleteRoom(android) {
@@ -699,6 +727,7 @@
       this.peer = null;
       this.session = null;
       this.androidQr = null;
+      this.androidAddresses = [];
       this.pairingToken = null;
       this.fragments.clear();
     }
@@ -748,6 +777,7 @@
       decodeSignal: decodeSignal,
       encodeSignal: encodeSignal,
       classifyPairingQr: classifyPairingQr,
+      hostCandidateAddresses: hostCandidateAddresses,
       makeSignatureBytes: makeSignatureBytes,
       equalBytes: equalBytes
     }
