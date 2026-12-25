@@ -15,7 +15,7 @@ internal object SmsRequestStore {
     private const val LIMIT = 100
     private val lock = Any()
 
-    private fun read(context: Context): mutableListOf<JSONObject> {
+    private fun read(context: Context): MutableList<JSONObject> {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "[]") ?: "[]"
         val array = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
         return (0 until array.length()).mapNotNull { array.optJSONObject(it) }.toMutableList()

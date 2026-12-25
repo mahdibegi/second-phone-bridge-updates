@@ -484,7 +484,6 @@ test("SMS replies are validated, acknowledged, queued across interruption and re
   assert.match(endpoint, /SEND_SMS/);
   assert.match(endpoint, /FEATURE_TELEPHONY/);
   assert.match(endpoint, /activeSubscriptionInfoList/);
-  assert.match(endpoint, /defaultSmsSubscriptionId/);
   assert.match(endpoint, /createForSubscriptionId/);
   assert.match(endpoint, /private fun sendSmsResult/);
   assert.match(endpoint, /put\("messageID", messageID\)\.put\("status", status\)|put\("status", status\)/);

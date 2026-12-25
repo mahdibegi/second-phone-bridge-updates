@@ -1039,17 +1039,14 @@ internal class WifiPeerEndpoint(
             }
             resolvedSubscriptionId = parsed
         } else if (activeSubscriptions != null) {
-            val manager = context.getSystemService(android.telephony.SubscriptionManager::class.java)
-            val defaultId = try { manager?.defaultSmsSubscriptionId ?: -1 } catch (_: Exception) { -1 }
             when {
-                defaultId in activeSubscriptions -> resolvedSubscriptionId = defaultId
-                activeSubscriptions.size == 1 -> resolvedSubscriptionId = activeSubscriptions.first()
                 activeSubscriptions.isEmpty() -> {
                     reject("No SIM card is available for SMS on Android")
                     return
                 }
+                activeSubscriptions.size == 1 -> resolvedSubscriptionId = activeSubscriptions.first()
                 else -> {
-                    reject("Choose a SIM for this message; Android has no default SMS SIM")
+                    reject("Choose a SIM for this message; Android has more than one SIM")
                     return
                 }
             }
