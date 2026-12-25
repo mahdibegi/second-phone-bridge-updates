@@ -350,6 +350,8 @@ function createAppServer(options = {}) {
     response.setHeader("Referrer-Policy", "no-referrer");
     response.setHeader("X-Frame-Options", "DENY");
     response.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=()");
+    // The site is only reachable over HTTPS behind its proxy, so pin that for the shell.
+    response.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     const url = new URL(request.url, "http://localhost");
 
     if (url.pathname === "/healthz" && request.method === "GET") {

@@ -8,7 +8,7 @@ Run the top-level Dockerfile on a host that provides HTTPS and sets `PORT`. Conf
 
 ## iPhone install
 
-Open the HTTPS address in Safari → Share → Add to Home Screen → Add. Details and verification instructions are in [docs/pwa-installation.md](docs/pwa-installation.md).
+Open the HTTPS address in Safari → Share → Add to Home Screen → Add. Details and verification instructions are in [docs/pwa-installation.md](docs/pwa-installation.md). The old sample page stays at `sample-preview.html` and is banner-labelled as demo-only; it is never presented as the installed app.
 
 ## Current scope and limitations
 

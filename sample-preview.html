@@ -281,9 +281,24 @@
 
   footer { margin-top: 56px; border-top: 1px solid var(--border); padding: 24px 0 40px; color: var(--tertiary); font-size: 12.5px; }
   footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+  .demo-only-bar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 12px;
+    padding: 10px 18px; background: var(--orange-soft); color: var(--text);
+    font-size: 13px; text-align: center; border-bottom: 1px solid var(--border);
+  }
+  .demo-only-bar strong {
+    padding: 3px 9px; border-radius: 999px; background: var(--orange); color: #fff;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+  }
+  .demo-only-bar span { max-width: 72ch; color: var(--secondary); }
 </style>
 </head>
 <body>
+
+<div class="demo-only-bar" role="note">
+  <strong>Demo only</strong>
+  <span>This page is the old sample preview. It shows fake sample data and cannot pair, scan QR codes or reach any phone. The installable app lives at the site root.</span>
+</div>
 
 <header class="site-header">
   <div class="wrap">
@@ -298,7 +313,7 @@
       <span>Second Phone Bridge</span>
     </div>
     <div class="header-spacer"></div>
-    <span class="header-chip">iPhone · Android companion</span>
+    <a class="header-chip" href="./" style="text-decoration:none">Open the installed app →</a>
   </div>
 </header>
 

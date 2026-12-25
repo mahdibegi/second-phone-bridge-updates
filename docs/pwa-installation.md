@@ -27,8 +27,10 @@ If Add to Home Screen is missing, confirm the page is open in Safari and is serv
 
 ## Offline shell and updates
 
-Load the PWA once while online so its service worker can cache the app shell. After a new version is published, reopen the PWA while online; if an update is waiting, use the in-app Update available button and the app will reload into that version. Offline mode currently covers only the install shell, not live phone data.
+Load the PWA once while online so its service worker can cache the app shell. Each shell file is cached separately, so one slow asset cannot leave the whole installation without an offline shell; the app document itself is the only file whose failure stops the install. If the shell has not been stored yet and the phone is offline, the app shows a short offline page instead of a browser error.
+
+After a new version is published, reopen the PWA while online; if an update is waiting, Home and Settings show the update card, and the app reloads into that version only when the button is tapped. Offline mode covers only the installed shell, not live phone data: pairing, sync and file transfer need the network and both phones.
 
 ## Verification still required on a physical iPhone
 
-The repository tooling can publish the HTTPS preview, but cannot add the app to the user's Home Screen. Verify the steps above on a real iPhone and record the iOS version, Safari version, successful standalone launch and offline-shell result in `docs/pwa-verification.md` before calling installation verified.
+The repository tooling can publish the HTTPS preview, but cannot add the app to the user's Home Screen. Verify the steps above on a real iPhone and record the iOS version, Safari version, successful standalone launch and offline-shell result in `docs/pwa-verification.md` before calling installation verified. The old `sample-preview.html` page stays a separate demo page with its own demo-only banner and is never the installed app.

@@ -8,7 +8,7 @@
   const strings = DATA.strings;
   const wifiCopy = window.PhoneBridgeWifiCopy || {};
   const shellCopy = window.PhoneBridgeShellCopy || {};
-  const SHELL_VERSION = "1.6.0";
+  const SHELL_VERSION = "1.7.0";
   const wifiApi = window.PhoneBridgeWifi;
   const appView = document.getElementById("app-view");
   const tabbar = document.getElementById("tabbar");
@@ -1078,18 +1078,39 @@
     } else {
       rows.push('<p class="muted-note">' + esc(shell.cached ? t("shellCached") : t("shellNotCached")) + '</p>');
     }
-    if (shell.updateReady) {
-      rows.push('<div class="shell-update"><strong>' + esc(t("shellUpdateReady")) + '</strong><p>' + esc(t("shellUpdateCopy")) + '</p><button type="button" class="button button-primary" data-action="shell-update"' + (shell.updating ? " disabled" : "") + '>' + esc(shell.updating ? t("shellUpdating") : t("shellUpdateNow")) + '</button></div>');
-    } else if (shell.supported && shell.secure) {
+    rows.push(updateBlock());
+    if (!shell.updateReady && shell.supported && shell.secure) {
       rows.push('<p class="muted-note">' + esc(t("shellUpToDate")) + ' · ' + esc(t("shellVersion").replace("{version}", SHELL_VERSION)) + '</p>');
     }
     return '<div class="settings-card shell-card">' + rows.join("") + '</div>';
+  }
+
+  // The same user-controlled update block is used on Home and in Settings: a waiting
+  // worker is only mentioned when one really is waiting, and nothing swaps until the tap.
+  function updateBlock() {
+    if (!shell.updateReady) return "";
+    return '<div class="shell-update"><strong>' + esc(t("shellUpdateReady")) + '</strong><p>' + esc(t("shellUpdateCopy")) + '</p><button type="button" class="button button-primary" data-action="shell-update"' + (shell.updating ? " disabled" : "") + '>' + esc(shell.updating ? t("shellUpdating") : t("shellUpdateNow")) + '</button></div>';
   }
 
   function installCard() {
     const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
     if (standalone) return "";
     return '<details class="install-card"><summary><span class="install-icon">' + icon("phone", 22) + '</span><span class="install-summary"><strong>' + esc(t("installTitle")) + '</strong><small>' + esc(t("installSteps")) + '</small></span>' + icon("chevron", 17) + '</summary><p>' + esc(t("installCopy")) + '</p>' + (installPrompt ? '<button type="button" class="button button-secondary" data-action="install">' + esc(t("installAction")) + '</button>' : '') + '</details>';
+  }
+
+  // The shell is only claimed as cached for offline use when every file the app needs is
+  // really in the cache; the checkable set excludes the separate demo page.
+  const SHELL_CACHE_URLS = ["./index.html", "./app.css", "./app.js", "./app-data.js", "./shell-copy.js", "./wifi-copy.js", "./wifi-transport.js", "./vendor/jsQR.js", "./manifest.webmanifest", "./icons/phone-bridge-1024.png"];
+  function shellCached() {
+    if (!window.caches) return Promise.resolve(false);
+    return caches.keys().then(function (names) {
+      if (!names.some(function (name) { return name.indexOf("phonebridge-pwa-shell-") === 0; })) return false;
+      return Promise.all(SHELL_CACHE_URLS.map(function (url) {
+        return caches.match(url).then(function (hit) { return !!hit; });
+      })).then(function (hits) {
+        return hits.every(Boolean);
+      });
+    }).catch(function () { return false; });
   }
 
   function recordRowButton(item, kind, title, subtitle, trailing) {
@@ -1121,6 +1142,7 @@
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("recentCalls")) + '</h2><button class="text-button" type="button" data-action="go-tab" data-tab="calls">' + esc(t("seeAll")) + '</button></div>' + recentCalls + '</section>' +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("recentMessages")) + '</h2><button class="text-button" type="button" data-action="go-tab" data-tab="messages">' + esc(t("seeAll")) + '</button></div>' + recentMessages + '</section>' +
       (!state.sampleMode ? '<section class="sample-cta"><div class="sample-cta-icon">' + icon("info", 19) + '</div><div class="sample-cta-copy"><strong>' + esc(t("sampleMode")) + '</strong><p>' + esc(t("sampleCopy")) + '</p></div><button class="button button-primary" type="button" data-action="enter-sample">' + esc(t("trySample")) + '</button></section>' : '') +
+      updateBlock() +
       installCard();
   }
 
@@ -1840,13 +1862,18 @@
         const installing = registration.installing;
         if (!installing) return;
         installing.addEventListener("statechange", function () {
+          if (installing.state !== "installed") return;
           // Only an update of an already-controlled shell is an update the user can choose.
-          if (installing.state === "installed" && navigator.serviceWorker.controller) {
+          if (navigator.serviceWorker.controller) {
             shell.updateReady = true;
             render();
+          } else {
+            // The first install just finished caching the shell: say so only now.
+            refreshShellCached();
           }
         });
       });
+      if ("serviceWorker" in navigator) navigator.serviceWorker.ready.then(refreshShellCached).catch(function () {});
       return registration.update().catch(function () {});
     }).catch(function () {});
     // The page reloads only after the user asked for the update and the new worker took over.
@@ -1855,8 +1882,13 @@
       reloadingForUpdate = true;
       window.location.reload();
     });
-    caches.match("./index.html").then(function (hit) {
-      shell.cached = !!hit;
+    refreshShellCached();
+  }
+
+  function refreshShellCached() {
+    shellCached().then(function (cached) {
+      if (cached === shell.cached) return;
+      shell.cached = cached;
       render();
     }).catch(function () {});
   }

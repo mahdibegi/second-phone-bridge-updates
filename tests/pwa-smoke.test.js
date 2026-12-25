@@ -70,7 +70,6 @@ test("Bluetooth file transfer protocol requires ordered chunks and a final hash"
   const android = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeService.kt"));
   const receiver = read(path.join("android-companion", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "IncomingFileTransfer.kt"));
   assert.match(swift, /fileHash: FileTransferSupport\.sha256Hex\(payload\)/);
-  assert.match(read("sw.js"), /CACHE_NAME = .*v1\.6\.0/);
   assert.match(fileSupport, /static func sha256Hex/);
   assert.match(android, /packet\.optString\("fileHash"\)/);
   assert.match(android, /incomingFiles\.size >= 1/);
@@ -160,6 +159,43 @@ test("an insecure origin is reported instead of pretending the app is installabl
   assert.match(app, /t\("shellInsecure"\)/);
   const worker = read("sw.js");
   assert.match(worker, /url\.origin !== self\.location\.origin/);
+});
+
+test("the installable shell has a maskable icon, iOS meta tags and an offline fallback page", () => {
+  const manifest = JSON.parse(read("manifest.webmanifest"));
+  assert.ok(manifest.icons.some((icon) => icon.purpose === "any"), "a regular icon is listed");
+  assert.ok(manifest.icons.some((icon) => icon.purpose === "maskable"), "a maskable icon is listed");
+  assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.start_url, "./");
+  const html = read("index.html");
+  assert.match(html, /name="apple-mobile-web-app-capable" content="yes"/);
+  assert.match(html, /name="mobile-web-app-capable" content="yes"/);
+  assert.match(html, /rel="apple-touch-icon"/);
+  assert.match(html, /viewport-fit=cover/);
+  const worker = read("sw.js");
+  // The page and the worker must agree on which shell version they are running.
+  const shellVersion = read("app.js").match(/const SHELL_VERSION = "([^"]+)"/);
+  assert.ok(shellVersion, "the shell declares its version");
+  assert.ok(worker.includes("v" + shellVersion[1]), "the worker cache name carries the same shell version");
+  // Each shell file is cached on its own, so one missing asset cannot lose the whole shell.
+  assert.match(worker, /SHELL_URLS\.map/);
+  assert.match(worker, /cache\.add\(new Request\(/);
+  assert.match(worker, /OFFLINE_FALLBACK/);
+  assert.match(worker, /response\.type === "basic"/);
+  const app = read("app.js");
+  assert.match(app, /SHELL_CACHE_URLS/);
+  assert.match(app, /function shellCached\(\)/);
+  assert.match(app, /function refreshShellCached\(\)/);
+  assert.match(app, /navigator\.serviceWorker\.ready/);
+});
+
+test("the old sample page stays separate and is labelled demo-only", () => {
+  const sample = read("sample-preview.html");
+  assert.match(sample, /class="demo-only-bar"/);
+  assert.match(sample, /Demo only/);
+  assert.match(sample, /sample-only web preview/);
+  const html = read("index.html");
+  assert.doesNotMatch(html, /sample-preview\.html/, "the installable app does not embed the old sample page");
 });
 
 test("every supported language has the same complete workflow copy", () => {
