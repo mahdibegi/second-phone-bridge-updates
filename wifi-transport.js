@@ -10,6 +10,7 @@
   const MAX_APP_MESSAGE_BYTES = 4 * 1024 * 1024;
   const STORE_NAME = "phonebridge-wifi-v1";
   const APP_PROTOCOL = "PhoneBridge.WebRTC.v1";
+  const LINK_SETUP_TIMEOUT_MS = 60_000;
   const utf8 = (value) => new TextEncoder().encode(value);
   let databasePromise = null;
 
@@ -189,6 +190,7 @@
       this.session = null;
       this.heartbeatTimer = 0;
       this.disconnectTimer = 0;
+      this.linkSetupTimer = 0;
       this.revokeWaiter = null;
       this.startingAuth = false;
       this.signalAbort = null;
@@ -447,8 +449,34 @@
       if (!verified) throw new Error("The Android answer signature is invalid");
       this.androidAddresses = hostCandidateAddresses(answer.sdp);
       this.setPhase("authenticating");
+      this.startLinkSetupTimeout();
       await this.peer.setRemoteDescription({ type: "answer", sdp: answer.sdp });
       return true;
+    }
+
+    startLinkSetupTimeout() {
+      this.clearLinkSetupTimeout();
+      this.linkSetupTimer = root.setTimeout(() => {
+        this.linkSetupTimer = 0;
+        const session = this.session;
+        if (this.phase !== "authenticating" || !session || session.authenticated) return;
+        const peer = this.peer;
+        const channel = this.channel;
+        const states = "WebRTC " + (peer ? peer.connectionState : "unavailable") +
+          ", ICE " + (peer ? peer.iceConnectionState : "unavailable") +
+          ", data channel " + (channel ? channel.readyState : "unavailable");
+        if (channel && channel.readyState === "open") {
+          this.fail("The secure Wi-Fi data channel opened, but mutual authentication did not finish within 60 seconds (" + states + "). Keep both apps open and retry with a fresh Android QR. If it repeats, share this status with support.");
+          return;
+        }
+        this.fail("Direct Wi-Fi connection did not finish within 60 seconds (" + states + "). " + this.directWiFiFailure() + " Check that both phones use the same trusted Wi-Fi and that guest/client isolation is off.");
+      }, LINK_SETUP_TIMEOUT_MS);
+    }
+
+    clearLinkSetupTimeout() {
+      if (!this.linkSetupTimer) return;
+      root.clearTimeout(this.linkSetupTimer);
+      this.linkSetupTimer = 0;
     }
 
     attachChannel(channel) {
@@ -559,6 +587,7 @@
       const expected = await hmac(session.androidToClient, utf8("auth-ready|1|" + session.pairingId + "|" + session.token + "|" + session.clientNonce + "|" + session.androidNonce + "|" + session.androidKey));
       if (!equalBytes(expected, fromBase64url(packet.proof))) throw new Error("The final Android authentication proof is invalid");
       session.authenticated = true;
+      this.clearLinkSetupTimeout();
       session.lastPacket = Date.now();
       this.pairedAndroid = { id: "paired-android", pairingId: session.pairingId, androidKey: session.androidKey, deviceName: this.androidQr.deviceName, pairedAt: Date.now() };
       try { await writeRecord(this.pairedAndroid); } catch (_) { /* The live channel remains authenticated; reconnect may require pairing again. */ }
@@ -719,6 +748,7 @@
       if (this.disconnectTimer) root.clearTimeout(this.disconnectTimer);
       this.heartbeatTimer = 0;
       this.disconnectTimer = 0;
+      this.clearLinkSetupTimeout();
       this.startingAuth = false;
       if (this.channel) {
         this.channel.onopen = null;

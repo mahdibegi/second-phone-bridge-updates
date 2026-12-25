@@ -244,6 +244,16 @@ test("direct Wi-Fi transport authenticates before reporting connected and config
   assert.match(transport, /deleteRoom/);
 });
 
+test("direct Wi-Fi setup times out with peer diagnostics instead of staying on authenticating forever", () => {
+  const transport = read("wifi-transport.js");
+  assert.match(transport, /LINK_SETUP_TIMEOUT_MS = 60_000/);
+  assert.match(transport, /this\.startLinkSetupTimeout\(\);[\s\S]*?setRemoteDescription/);
+  assert.match(transport, /WebRTC .*connectionState[\s\S]*ICE .*iceConnectionState[\s\S]*data channel/);
+  assert.match(transport, /did not finish within 60 seconds/);
+  assert.match(transport, /mutual authentication did not finish within 60 seconds/);
+  assert.match(transport, /clearLinkSetupTimeout\(\)/);
+});
+
 test("signaling server stores only short-lived signed handshakes and serves the static app", () => {
   const server = read("server.js");
   assert.match(server, /ROOM_TTL_SECONDS = 150/);
@@ -463,6 +473,53 @@ test("call sync includes SIM and presentation details and only offers supported 
       assert.ok(wifiCopy[language.code][key].length > 0, `${language.code}.${key} is empty`);
     }
   }
+});
+
+test("PWA dialpad sends entered numbers to Android and clearly discloses audio limits", () => {
+  const app = read("app.js");
+  assert.match(app, /function dialerCard\(route\)/);
+  assert.match(app, /type="tel" inputmode="tel"/);
+  assert.match(app, /data-action="dial-digit"/);
+  assert.match(app, /data-action="dial-call"/);
+  assert.match(app, /sendLiveCall\(number, number, ""\)/);
+  assert.match(app, /dialerCard\(route\)/);
+  assert.match(wifiCopy.en.dialerHint, /Android/);
+  assert.match(wifiCopy.en.dialerHint, /cannot transfer call audio/i);
+  for (const language of data.languages) {
+    for (const key of ["dialerTitle", "dialerPlaceholder", "dialerCall", "dialerClear", "dialerDelete", "dialerHint"]) {
+      assert.equal(typeof wifiCopy[language.code][key], "string", `${language.code} is missing ${key}`);
+      assert.ok(wifiCopy[language.code][key].length > 0, `${language.code}.${key} is empty`);
+    }
+  }
+});
+
+test("call requests use Android's default SIM unless a SIM was chosen, and a silent request cannot lock the dialer", () => {
+  const app = read("app.js");
+  // An empty SIM stays empty: subscription IDs from the sync are not always Telecom
+  // phone-account IDs, so the PWA must not guess the first synced SIM for the dialer.
+  assert.match(app, /const chosen = String\(simID \|\| ""\)\.trim\(\);/);
+  // A request Android never answers is cleared instead of disabling the call button forever.
+  assert.match(app, /active\.state === "requesting"/);
+  assert.match(app, /showToast\(t\("callRequestTimeout"\)\)/);
+  for (const language of data.languages) {
+    for (const key of ["callRequestTimeout", "callAccessRefresh"]) {
+      assert.equal(typeof wifiCopy[language.code][key], "string", `${language.code} is missing ${key}`);
+      assert.ok(wifiCopy[language.code][key].length > 0, `${language.code}.${key} is empty`);
+    }
+  }
+});
+
+test("a stale call permission snapshot can be re-checked from the PWA and Android tolerates subscription-ID mismatch", () => {
+  const app = read("app.js");
+  const endpoint = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt"));
+  // The notice offers an explicit re-check because callAccess only changes on a sync.
+  assert.match(app, /data-action="refresh-call-access"/);
+  assert.match(app, /action === "refresh-call-access"\) requestLiveSync\(\)/);
+  // Android honors a subscription ID when exactly one call-capable account exists, because
+  // the sync's subscription IDs do not always equal the Telecom phone-account ID.
+  assert.match(endpoint, /accounts\.size == 1/);
+  assert.match(endpoint, /simId in subscriptionIds/);
+  assert.match(endpoint, /activeSubscriptionInfoList/);
 });
 
 test("incoming Wi-Fi packets are decrypted one at a time so fragment bursts keep sequence order", () => {

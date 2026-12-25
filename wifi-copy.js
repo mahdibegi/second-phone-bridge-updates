@@ -32,6 +32,34 @@
     }
   };
 
+  const callDialerCopy = {
+    en: { dialerTitle: "Dial a number", dialerPlaceholder: "Enter phone number", dialerCall: "Call on Android", dialerClear: "Clear", dialerDelete: "Delete last digit", dialerHint: "This starts a call on Android. The PWA cannot transfer call audio; speak on the Android phone." },
+    fa: { dialerTitle: "شماره‌گیری", dialerPlaceholder: "شماره تلفن را وارد کنید", dialerCall: "تماس از طریق Android", dialerClear: "پاک‌کردن", dialerDelete: "حذف رقم آخر", dialerHint: "تماس روی Android برقرار می‌شود. PWA صدای تماس را منتقل نمی‌کند؛ با گوشی Android صحبت کنید." },
+    ar: { dialerTitle: "طلب رقم", dialerPlaceholder: "أدخل رقم الهاتف", dialerCall: "اتصال عبر Android", dialerClear: "مسح", dialerDelete: "حذف الرقم الأخير", dialerHint: "سيُجرى الاتصال على Android. لا يستطيع PWA نقل صوت المكالمة؛ تحدث عبر هاتف Android." },
+    id: { dialerTitle: "Panggil nomor", dialerPlaceholder: "Masukkan nomor telepon", dialerCall: "Panggil melalui Android", dialerClear: "Hapus", dialerDelete: "Hapus digit terakhir", dialerHint: "Panggilan dimulai di Android. PWA tidak dapat meneruskan audio panggilan; berbicaralah melalui ponsel Android." },
+    "zh-Hans": { dialerTitle: "拨打号码", dialerPlaceholder: "输入电话号码", dialerCall: "通过 Android 拨打", dialerClear: "清除", dialerDelete: "删除最后一位", dialerHint: "通话将在 Android 上拨出。PWA 无法传输通话音频，请使用 Android 手机通话。" },
+    tr: { dialerTitle: "Numara çevir", dialerPlaceholder: "Telefon numarasını girin", dialerCall: "Android'den ara", dialerClear: "Temizle", dialerDelete: "Son rakamı sil", dialerHint: "Arama Android'de başlatılır. PWA arama sesini aktaramaz; Android telefon üzerinden konuşun." },
+    ur: { dialerTitle: "نمبر ملائیں", dialerPlaceholder: "فون نمبر درج کریں", dialerCall: "Android سے کال کریں", dialerClear: "صاف کریں", dialerDelete: "آخری ہندسہ مٹائیں", dialerHint: "کال Android پر شروع ہوگی۔ PWA کال کی آواز منتقل نہیں کر سکتی؛ Android فون سے بات کریں۔" }
+  };
+
+  Object.keys(callDialerCopy).forEach(function (language) {
+    Object.assign(copy[language], callDialerCopy[language]);
+  });
+
+  const callRequestCopy = {
+    en: { callRequestTimeout: "Android did not answer the call request. Check the connection and try again.", callAccessRefresh: "Check Android permissions again" },
+    fa: { callRequestTimeout: "Android به درخواست تماس پاسخ نداد. اتصال را بررسی کنید و دوباره تلاش کنید.", callAccessRefresh: "بررسی دوبارهٔ مجوزهای Android" },
+    ar: { callRequestTimeout: "لم يرد Android على طلب المكالمة. تحقق من الاتصال وحاول مرة أخرى.", callAccessRefresh: "تحقّق من أذونات Android مرة أخرى" },
+    id: { callRequestTimeout: "Android tidak menanggapi permintaan panggilan. Periksa koneksi dan coba lagi.", callAccessRefresh: "Periksa lagi izin Android" },
+    "zh-Hans": { callRequestTimeout: "Android 没有响应通话请求。请检查连接后重试。", callAccessRefresh: "再次检查 Android 权限" },
+    tr: { callRequestTimeout: "Android arama isteğine yanıt vermedi. Bağlantıyı kontrol edip tekrar deneyin.", callAccessRefresh: "Android izinlerini yeniden denetle" },
+    ur: { callRequestTimeout: "Android نے کال کی درخواست کا جواب نہیں دیا۔ ربط جانچیں اور دوبارہ کوشش کریں۔", callAccessRefresh: "Android کی اجازتیں دوبارہ جانچیں" }
+  };
+
+  Object.keys(callRequestCopy).forEach(function (language) {
+    Object.assign(copy[language], callRequestCopy[language]);
+  });
+
   const signalingCopy = {
     en: {
       wifiDescription: "Scan Android’s signed one-time QR on the iPhone, confirm its key fingerprint, then exchange signaling automatically. Both phones must use the same Wi-Fi; a short-lived HTTPS service carries signaling only.",

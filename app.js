@@ -8,7 +8,7 @@
   const strings = DATA.strings;
   const wifiCopy = window.PhoneBridgeWifiCopy || {};
   const shellCopy = window.PhoneBridgeShellCopy || {};
-  const SHELL_VERSION = "1.8.2";
+  const SHELL_VERSION = "1.8.5";
   const wifiApi = window.PhoneBridgeWifi;
   const appView = document.getElementById("app-view");
   const tabbar = document.getElementById("tabbar");
@@ -1150,7 +1150,10 @@
       return;
     }
     const requestID = newCallRequestId();
-    const chosen = simID || (state.live.sims[0] ? state.live.sims[0].id : "");
+    // An empty SIM means Android's default SIM. Subscription IDs from the sync do not always
+    // equal the Telecom phone-account IDs on every ROM, so guessing the first synced SIM can
+    // make Android reject the call; only a SIM the caller explicitly chose is sent.
+    const chosen = String(simID || "").trim();
     state.live.activeCall = {
       requestID: requestID,
       phone: number,
@@ -1161,6 +1164,16 @@
     };
     state.live.callState = "requesting";
     render();
+    // If Android never answers, clear the request so the dialer does not stay disabled forever.
+    window.setTimeout(function () {
+      const active = state.live.activeCall;
+      if (active && active.requestID === requestID && active.state === "requesting") {
+        state.live.activeCall = null;
+        state.live.callState = "";
+        render();
+        showToast(t("callRequestTimeout"));
+      }
+    }, 20000);
     wifiTransport.sendAppMessage({
       v: 1,
       type: "call.request",
@@ -1177,6 +1190,17 @@
       render();
       showToast(t("liveSendFailed"));
     });
+  }
+
+  function setDialNumber(number) {
+    const route = currentRoute();
+    route.data.dialNumber = number;
+    render();
+    const field = appView.querySelector('[data-focus-key="dial-number"]');
+    if (field) {
+      field.focus({ preventScroll: true });
+      try { field.setSelectionRange(number.length, number.length); } catch (_) { }
+    }
   }
 
   function sendLiveCallControl(kind) {
@@ -1483,7 +1507,12 @@
     if (access.readCallLog === false) parts.push(t("callLogMissing"));
     if (access.callPhone === false) parts.push(t("callPhoneMissing"));
     if (!parts.length) return "";
-    return '<aside class="notice-card" role="status"><span aria-hidden="true">!</span><p>' + esc(parts.join(" ")) + '</p></aside>';
+    // The snapshot comes from the last sync; a permission granted on Android afterwards is only
+    // visible after a fresh sync, so offer an explicit check instead of a dead-end notice.
+    const refresh = state.wifi.connected
+      ? '<button type="button" class="text-button" data-action="refresh-call-access">' + esc(t("callAccessRefresh")) + '</button>'
+      : "";
+    return '<aside class="notice-card" role="status"><span aria-hidden="true">!</span><p>' + esc(parts.join(" ")) + '</p>' + refresh + '</aside>';
   }
 
   function offlineBanner() {
@@ -1575,6 +1604,23 @@
       (searchAll && value ? '<button type="button" class="text-button" data-action="search-all" data-query="' + esc(value) + '">' + esc(t("searchAll")) + '</button>' : '') + '</div>';
   }
 
+  function dialerCard(route) {
+    if (state.sampleMode) return "";
+    const number = route.data.dialNumber || "";
+    const unavailable = !state.wifi.connected || (state.live.callAccess && state.live.callAccess.callPhone === false) || !!state.live.activeCall;
+    const digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+    const keys = digits.map(function (digit) {
+      return '<button type="button" class="dial-key" data-action="dial-digit" data-digit="' + digit + '">' + digit + '</button>';
+    }).join("");
+    return '<section class="section-block dialer-section" aria-label="' + esc(t("dialerTitle")) + '"><div class="section-heading"><h2>' + esc(t("dialerTitle")) + '</h2></div>' +
+      '<div class="settings-card dialer-card"><p class="muted-note dialer-note">' + esc(t("dialerHint")) + '</p>' +
+      '<div class="dial-number-line"><input type="tel" inputmode="tel" autocomplete="tel" data-input="dial-number" data-focus-key="dial-number" aria-label="' + esc(t("dialerPlaceholder")) + '" placeholder="' + esc(t("dialerPlaceholder")) + '" value="' + esc(number) + '">' +
+      '<button type="button" class="dial-icon-button" data-action="dial-delete" aria-label="' + esc(t("dialerDelete")) + '" title="' + esc(t("dialerDelete")) + '">⌫</button>' +
+      '<button type="button" class="text-button dial-clear" data-action="dial-clear">' + esc(t("dialerClear")) + '</button></div>' +
+      '<div class="dialpad-grid" role="group" aria-label="' + esc(t("dialerTitle")) + '">' + keys + '</div>' +
+      '<button type="button" class="button button-primary button-wide dial-call-button" data-action="dial-call"' + (number.trim() && !unavailable ? "" : " disabled") + '>' + icon("call", 16) + '<span>' + esc(t("dialerCall")) + '</span></button></div></section>';
+  }
+
   function renderCalls(route) {
     const query = route.data.query || "";
     const data = sampleData();
@@ -1587,7 +1633,7 @@
       return recordRowButton(call, "open-call", personName(call), t(call.direction) + " · " + dateText(call.date, true), '<span class="row-end">' + (call.direction === "missed" ? '<span class="missed-dot" aria-label="' + esc(t("missed")) + '"></span>' : icon("chevron", 16)) + '</span>');
     }).join("") + '</div>';
     else body = emptyListState(query, "emptyCalls");
-    return pageHeading(t("calls"), listSubtitle(), action) + liveCallCard() + modeNotice() + callPermissionNotice() + listSearch(query, "calls-search", t("searchPlaceholder"), true) + body;
+    return pageHeading(t("calls"), listSubtitle(), action) + liveCallCard() + dialerCard(route) + modeNotice() + callPermissionNotice() + listSearch(query, "calls-search", t("searchPlaceholder"), true) + body;
   }
 
   function smsPermissionNotice() {
@@ -2145,9 +2191,17 @@
         sendLiveCall(phone, name, matching ? matching.simID : "");
       }
     }
+    else if (action === "dial-digit") setDialNumber(String(currentRoute().data.dialNumber || "") + String(button.dataset.digit || ""));
+    else if (action === "dial-delete") setDialNumber(String(currentRoute().data.dialNumber || "").slice(0, -1));
+    else if (action === "dial-clear") setDialNumber("");
+    else if (action === "dial-call") {
+      const number = String(currentRoute().data.dialNumber || "").trim();
+      if (number) sendLiveCall(number, number, "");
+    }
     else if (action === "retry-message") retryLiveMessage(id);
     else if (action === "live-call-answer") sendLiveCallControl("call.answer");
     else if (action === "live-call-end") sendLiveCallControl("call.end");
+    else if (action === "refresh-call-access") requestLiveSync();
     else if (action === "live-file-retry") retryLiveFile();
     else if (action === "live-file-cancel") cancelLiveFile();
     else if (action === "use-recent") {
@@ -2197,6 +2251,7 @@
     const route = currentRoute();
     if (field.dataset.input === "list-search") route.data.query = field.value;
     else if (field.dataset.input === "global-query") route.data.query = field.value;
+    else if (field.dataset.input === "dial-number") route.data.dialNumber = field.value;
     else if (field.dataset.input === "call-log-query") route.data.query = field.value;
     else if (field.dataset.input === "draft") route.data.draft = field.value;
     else if (field.dataset.input === "compose-draft") route.data.text = field.value;
