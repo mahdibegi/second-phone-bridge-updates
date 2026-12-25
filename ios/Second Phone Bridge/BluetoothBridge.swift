@@ -120,6 +120,10 @@ final class BluetoothBridge: NSObject, ObservableObject {
         )
     }
 
+    /// The session key the QR pairing agreed on. The direct Wi-Fi audio channel reuses it for
+    /// authentication, so no second pairing is needed and no server is involved.
+    func audioSessionKey() -> SymmetricKey? { sessionKey }
+
     func send(_ packet: BridgePacket) {
         let hello = packet.type == "hello"
         guard isConnected || (hello && peripheral != nil && sendCharacteristic != nil) else {

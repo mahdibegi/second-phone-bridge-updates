@@ -3,7 +3,7 @@ import AVFoundation
 
 /// What the paired Android phone can do with live cellular call audio.
 enum CallAudioCapability: String {
-    /// The caller is heard on the iPhone and the iPhone microphone talks back into the call.
+    /// Legacy value from older companions: both directions were reported at once.
     case twoWay
     /// The caller is heard on the iPhone; talking still happens on the Android phone.
     case downlinkOnly
@@ -22,6 +22,30 @@ enum CallAudioCapability: String {
 
     var canHearCaller: Bool { self == .twoWay || self == .downlinkOnly }
     var canCarryMicrophone: Bool { self == .twoWay }
+}
+
+/// Whether a real device-level test on the Android phone — a tone played into an active call
+/// that the other side confirmed hearing — proved the iPhone microphone can enter the call.
+/// A privileged build or a locally playing AudioTrack is never treated as this proof.
+enum CallAudioUplinkCapability: String {
+    /// The tone test succeeded: microphone frames may be played into the cellular call.
+    case confirmed
+    /// No test has run yet, or the companion cannot report one; the fallback applies.
+    case unverified
+    /// The other side heard nothing during the test; the microphone never enters calls here.
+    case rejected
+    case unknown
+
+    init(raw: String?) {
+        switch (raw ?? "").lowercased() {
+        case "confirmed": self = .confirmed
+        case "unverified", "untested": self = .unverified
+        case "rejected": self = .rejected
+        default: self = .unknown
+        }
+    }
+
+    var verified: Bool { self == .confirmed }
 }
 
 /// G.711 µ-law, the narrowband codec both phones use for the relayed call audio:
@@ -72,6 +96,22 @@ enum G711 {
     }
 }
 
+/// Drops stale or duplicate audio frames so a reconnect on the audio link can never replay
+/// already-heard speech, and a late frame never pushes fresh speech further back.
+struct CallAudioSequenceGate {
+    private var lastAccepted = -1
+
+    /// Accepts a frame only when its sequence is new; older or repeated batches return false.
+    mutating func accept(_ sequence: Int) -> Bool {
+        guard sequence > lastAccepted else { return false }
+        lastAccepted = sequence
+        return true
+    }
+
+    /// Arms the gate for a fresh call; sequences restart from one on every capture session.
+    mutating func reset() { lastAccepted = -1 }
+}
+
 /// Plays the Android phone's call audio on the iPhone and, when the bridge supports it,
 /// captures the iPhone microphone to send back into the cellular call.
 @MainActor
@@ -80,6 +120,11 @@ final class CallAudioEngine: ObservableObject {
     @Published private(set) var isCapturing = false
     /// True while the relayed call audio is routed to the iPhone loudspeaker instead of the earpiece.
     @Published private(set) var isUsingSpeaker = false
+
+    /// The iPhone microphone is captured only after the Android phone confirmed, with a real
+    /// device test, that this ROM routes playback into the cellular call — and only while the
+    /// CallKit audio session is active. The store sets this before the engine captures.
+    var microphoneUplinkEnabled = false
 
     /// Called with one encoded 20 ms frame of the iPhone microphone.
     var onUplinkFrame: ((Data) -> Void)?
@@ -97,6 +142,8 @@ final class CallAudioEngine: ObservableObject {
     private var tapInstalled = false
     private var scheduledFrames = 0
     private var sessionOwnedByCallKit = false
+    // The bounded jitter buffer: at most 12 × 20 ms of audio may sit scheduled ahead of
+    // playback. A burst beyond that is dropped as stale speech rather than queued as delay.
     private let maxScheduledFrames = 12
 
     static var hasMicrophoneAccess: Bool {
@@ -114,12 +161,12 @@ final class CallAudioEngine: ObservableObject {
     func activateForCall() {
         sessionOwnedByCallKit = true
         guard !isActive else {
-            if !isCapturing, Self.hasMicrophoneAccess {
+            if !isCapturing, microphoneUplinkEnabled, Self.hasMicrophoneAccess {
                 installTap()
             }
             return
         }
-        startEngine(captureMicrophone: Self.hasMicrophoneAccess, configureSession: false)
+        startEngine(captureMicrophone: microphoneUplinkEnabled && Self.hasMicrophoneAccess, configureSession: false)
     }
 
     func start(captureMicrophone: Bool) {
@@ -201,6 +248,17 @@ final class CallAudioEngine: ObservableObject {
         sessionOwnedByCallKit = false
     }
 
+    /// Stops capturing the microphone immediately when the uplink capability is withdrawn or
+    /// the call ends; already encoded frames that were not sent are dropped, not queued.
+    func stopMicrophone() {
+        microphoneUplinkEnabled = false
+        guard tapInstalled else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
+        isCapturing = false
+        capture = nil
+    }
+
     private func activateSession() {
         let session = AVAudioSession.sharedInstance()
         if Self.hasMicrophoneAccess {
@@ -244,7 +302,7 @@ final class CallAudioEngine: ObservableObject {
     }
 
     private func installTap() {
-        guard !tapInstalled else { return }
+        guard microphoneUplinkEnabled, !tapInstalled else { return }
         let input = engine.inputNode
         let inputFormat = input.inputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0,

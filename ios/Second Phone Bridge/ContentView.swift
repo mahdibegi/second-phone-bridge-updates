@@ -1744,15 +1744,24 @@ private struct SettingsScreen: View {
                 Section(L10n.text("callAudio", language: store.language)) {
                     Text(L10n.text("audioUnavailable", language: store.language))
                         .font(.footnote).foregroundStyle(.secondary)
-                    if store.callAudioCapability == .twoWay {
-                        Label(L10n.text("audioTwoWay", language: store.language), systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                    } else if store.callAudioCapability == .downlinkOnly {
+                    if store.callAudioCapability == .twoWay || store.callAudioCapability == .downlinkOnly {
                         Label(L10n.text("audioListenOnly", language: store.language), systemImage: "speaker.wave.2.fill")
                             .foregroundStyle(.orange)
                     } else if store.callAudioCapability == .unsupported {
                         Label(L10n.text("audioNotSupported", language: store.language), systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
+                    }
+                    // The microphone direction is its own capability, proven by the Android
+                    // phone's tone test — never assumed from permissions or a local track.
+                    if store.canSendMicrophone {
+                        Label(L10n.text("audioUplinkWorks", language: store.language), systemImage: "mic.fill")
+                            .foregroundStyle(.green)
+                    } else if store.callAudioUplink == .rejected {
+                        Label(L10n.text("audioUplinkFallback", language: store.language), systemImage: "mic.slash.fill")
+                            .foregroundStyle(.orange)
+                    } else {
+                        Label(L10n.text("audioUplinkUnverified", language: store.language), systemImage: "mic.badge.xmark")
+                            .foregroundStyle(.secondary)
                     }
                     if let detail = store.callAudioDetail, !detail.isEmpty, detail != "ended" {
                         Text(detail)
@@ -1775,6 +1784,8 @@ private struct SettingsScreen: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel(L10n.text("audioLiveNow", language: store.language))
                         }
+                        Text(store.isCallAudioOverWiFi ? L10n.text("audioPathWiFi", language: store.language) : L10n.text("audioPathBluetooth", language: store.language))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Menu {
                         Button(L10n.text("audioGood", language: store.language)) { store.reportAudioQuality("good") }

@@ -198,8 +198,11 @@ struct BridgePacket: Codable {
     var simID: String?
     var callID: String?
     var audioCapability: String?
+    var uplinkCapability: String?
     var audio: String?
     var audioSequence: Int?
+    var host: String?
+    var port: Int?
     var detail: String?
     var contactID: String?
     var photo: String?
@@ -213,7 +216,7 @@ struct BridgePacket: Codable {
     var fileHash: String?
     var date: Date?
 
-    init(type: String, pairingID: String? = nil, publicKey: String? = nil, contacts: [PhoneContact]? = nil, conversations: [PhoneConversation]? = nil, calls: [PhoneCall]? = nil, sims: [PhoneSIM]? = nil, contactName: String? = nil, phone: String? = nil, text: String? = nil, messageID: String? = nil, simID: String? = nil, callID: String? = nil, audioCapability: String? = nil, audio: String? = nil, audioSequence: Int? = nil, detail: String? = nil, contactID: String? = nil, photo: String? = nil, fileID: String? = nil, fileName: String? = nil, fileMime: String? = nil, fileSize: Int? = nil, fileChunkCount: Int? = nil, fileIndex: Int? = nil, fileChunk: String? = nil, fileHash: String? = nil, date: Date? = nil) {
+    init(type: String, pairingID: String? = nil, publicKey: String? = nil, contacts: [PhoneContact]? = nil, conversations: [PhoneConversation]? = nil, calls: [PhoneCall]? = nil, sims: [PhoneSIM]? = nil, contactName: String? = nil, phone: String? = nil, text: String? = nil, messageID: String? = nil, simID: String? = nil, callID: String? = nil, audioCapability: String? = nil, uplinkCapability: String? = nil, audio: String? = nil, audioSequence: Int? = nil, host: String? = nil, port: Int? = nil, detail: String? = nil, contactID: String? = nil, photo: String? = nil, fileID: String? = nil, fileName: String? = nil, fileMime: String? = nil, fileSize: Int? = nil, fileChunkCount: Int? = nil, fileIndex: Int? = nil, fileChunk: String? = nil, fileHash: String? = nil, date: Date? = nil) {
         self.type = type
         self.pairingID = pairingID
         self.publicKey = publicKey
@@ -228,8 +231,11 @@ struct BridgePacket: Codable {
         self.simID = simID
         self.callID = callID
         self.audioCapability = audioCapability
+        self.uplinkCapability = uplinkCapability
         self.audio = audio
         self.audioSequence = audioSequence
+        self.host = host
+        self.port = port
         self.detail = detail
         self.contactID = contactID
         self.photo = photo
@@ -262,10 +268,12 @@ final class BridgeStore: ObservableObject {
     @Published var pendingIncomingCall: String?
     @Published private(set) var pendingIncomingCallerPhone: String?
     @Published private(set) var callAudioCapability: CallAudioCapability = .unknown
+    @Published private(set) var callAudioUplink: CallAudioUplinkCapability = .unknown
     @Published private(set) var callAudioDetail: String?
     @Published private(set) var isRemoteCallActive = false
     @Published private(set) var isCallAudioLive = false
     @Published private(set) var isCallAudioSessionActive = false
+    @Published private(set) var isCallAudioOverWiFi = false
     @Published private(set) var isCallSpeakerOn = false
     @Published var showingCallFeedback = false
     @Published private(set) var fileTransfers: [FileTransfer] = []
@@ -273,9 +281,11 @@ final class BridgeStore: ObservableObject {
     let transport = BluetoothBridge()
     let callCoordinator = CallCoordinator()
     let callAudio = CallAudioEngine()
+    let audioLink = CallAudioWifiLink()
     private var cancellables = Set<AnyCancellable>()
     private var uplinkSequence = 0
     private var uplinkBuffer = Data()
+    private var audioFrameGate = CallAudioSequenceGate()
     private var activeCallRule: NotificationRule = .ring
     private var transferPayloads: [String: Data] = [:]
     private var activeTransferID: String?
@@ -303,12 +313,21 @@ final class BridgeStore: ObservableObject {
             AudioServicesPlaySystemSound(1007)
         }
         transport.onPacket = { [weak self] packet in
-            Task { @MainActor in self?.handle(packet) }
+            Task { @MainActor in self?.handle(packet, from: .bluetooth) }
         }
         transport.onStatus = { [weak self] message in
             Task { @MainActor in self?.statusMessage = message }
         }
         transport.onError = { [weak self] message in
+            Task { @MainActor in self?.lastError = message }
+        }
+        audioLink.onPacket = { [weak self] packet in
+            Task { @MainActor in self?.handle(packet, from: .wifi) }
+        }
+        audioLink.onStatus = { [weak self] message in
+            Task { @MainActor in self?.statusMessage = message }
+        }
+        audioLink.onError = { [weak self] message in
             Task { @MainActor in self?.lastError = message }
         }
         callCoordinator.onAction = { [weak self] type, callID in
@@ -329,6 +348,9 @@ final class BridgeStore: ObservableObject {
                 guard let self else { return }
                 self.isCallAudioSessionActive = active
                 if active {
+                    // The microphone only ever joins while CallKit owns the audio session, and
+                    // only after the Android phone's tone test confirmed the uplink works.
+                    self.callAudio.microphoneUplinkEnabled = self.canSendMicrophone
                     self.callAudio.activateForCall()
                     self.isCallAudioLive = self.callAudio.isActive
                     self.isCallSpeakerOn = self.callAudio.isUsingSpeaker
@@ -350,6 +372,13 @@ final class BridgeStore: ObservableObject {
                     self.pumpFileTransfers()
                 } else {
                     self.pauseActiveFileTransfer()
+                    // The pairing key is rotated on reconnect, so the announced audio
+                    // endpoint is no longer authenticated; a fresh hello re-announces it.
+                    self.audioLink.close()
+                    self.isCallAudioOverWiFi = false
+                    // No secure link means no authenticated path for the audio: stop and flush
+                    // immediately instead of playing or capturing into a dead connection.
+                    self.stopCallAudio()
                 }
             }
             .store(in: &cancellables)
@@ -740,41 +769,54 @@ final class BridgeStore: ObservableObject {
         transport.send(BridgePacket(type: "call.audio_feedback", detail: rating))
     }
 
+    /// The iPhone microphone may enter the call only when the Android phone's device test
+    /// confirmed it (or a legacy companion reported true two-way support).
+    var canSendMicrophone: Bool {
+        callAudioCapability == .twoWay || callAudioUplink.verified
+    }
+
     /// Starts relaying the Android phone's call audio to the iPhone ear piece/speaker.
     func startCallAudio() {
         guard activeCallRule != .muted else { return }
         let capability = callAudioCapability
         guard capability.canHearCaller else { return }
+        // The direct Wi-Fi audio channel is preferred; while it is not connected the audio
+        // stays on the encrypted Bluetooth link and the store reports which path is live.
+        if audioLink.hasChannel { audioLink.open() }
+        audioFrameGate.reset()
         guard !callAudio.isActive else { return }
         // While CallKit is showing the call it owns the audio session; join it rather than
         // configuring a second one.
         if isCallAudioSessionActive {
+            callAudio.microphoneUplinkEnabled = canSendMicrophone
             callAudio.activateForCall()
             isCallAudioLive = callAudio.isActive
             isCallSpeakerOn = callAudio.isUsingSpeaker
             return
         }
-        if capability.canCarryMicrophone {
+        // Without the CallKit session the microphone is never captured: permission and session
+        // gating mean the uplink waits until CallKit activates the call's audio session.
+        callAudio.microphoneUplinkEnabled = false
+        callAudio.start(captureMicrophone: false)
+        isCallAudioLive = callAudio.isActive
+        isCallSpeakerOn = callAudio.isUsingSpeaker
+        if canSendMicrophone {
             CallAudioEngine.requestMicrophoneAccess { [weak self] granted in
                 guard let self else { return }
                 if !granted { self.lastError = L10n.text("microphoneNeeded", language: self.language) }
-                self.callAudio.start(captureMicrophone: granted)
-                self.isCallAudioLive = self.callAudio.isActive
-                self.isCallSpeakerOn = self.callAudio.isUsingSpeaker
             }
-        } else {
-            callAudio.start(captureMicrophone: false)
-            isCallAudioLive = callAudio.isActive
-            isCallSpeakerOn = callAudio.isUsingSpeaker
         }
     }
 
     func stopCallAudio() {
         callAudio.stop()
+        audioLink.close()
         isCallAudioLive = false
         isCallSpeakerOn = false
+        isCallAudioOverWiFi = false
         uplinkSequence = 0
         uplinkBuffer.removeAll()
+        audioFrameGate.reset()
     }
 
     private func sendUplink(_ payload: Data) {
@@ -784,14 +826,24 @@ final class BridgeStore: ObservableObject {
         uplinkSequence &+= 1
         let chunk = uplinkBuffer
         uplinkBuffer.removeAll(keepingCapacity: true)
-        transport.send(BridgePacket(
+        let packet = BridgePacket(
             type: "call.audio.uplink",
             audio: chunk.base64EncodedString(),
             audioSequence: uplinkSequence
-        ))
+        )
+        // The microphone frames take the same direct Wi-Fi channel when it is up; the
+        // prioritized Bluetooth path is the fallback, never a silent second stream.
+        if audioLink.isConnected {
+            audioLink.send(packet)
+        } else {
+            transport.send(packet)
+        }
     }
 
-    private func handle(_ packet: BridgePacket) {
+    /// Which encrypted link a packet arrived on, so the audio status shows the real path.
+    private enum PacketSource { case bluetooth, wifi }
+
+    private func handle(_ packet: BridgePacket, from source: PacketSource = .bluetooth) {
         switch packet.type {
         case "secure.ready":
             statusMessage = L10n.text("connected", language: language)
@@ -872,6 +924,7 @@ final class BridgeStore: ObservableObject {
             activeCallRule = rule
             pendingIncomingCallerPhone = packet.phone
             callAudioCapability = CallAudioCapability(raw: packet.audioCapability)
+            callAudioUplink = CallAudioUplinkCapability(raw: packet.uplinkCapability)
             switch rule {
             case .ring:
                 pendingIncomingCall = name
@@ -894,6 +947,8 @@ final class BridgeStore: ObservableObject {
             }
         case "call.started":
             statusMessage = packet.detail ?? "Call started on Android"
+            callAudioCapability = CallAudioCapability(raw: packet.audioCapability)
+            callAudioUplink = CallAudioUplinkCapability(raw: packet.uplinkCapability)
             if let phone = packet.phone {
                 currentRelayedCall = RelayedCallInfo(name: packet.contactName ?? phone, phone: phone, simID: packet.simID, direction: "outgoing", started: Date())
                 calls.insert(PhoneCall(contactName: packet.contactName ?? phone, phone: phone, direction: "outgoing", simID: packet.simID), at: 0)
@@ -933,8 +988,27 @@ final class BridgeStore: ObservableObject {
             statusMessage = isRemoteCallActive ? L10n.text("incomingCall", language: language) : ""
         case "call.audio_status":
             callAudioCapability = CallAudioCapability(raw: packet.audioCapability)
+            callAudioUplink = CallAudioUplinkCapability(raw: packet.uplinkCapability)
             callAudioDetail = packet.detail
-            if callAudioCapability == .unsupported { stopCallAudio() }
+            isCallAudioOverWiFi = source == .wifi
+            if callAudioCapability == .unsupported {
+                stopCallAudio()
+            } else if !canSendMicrophone {
+                // The uplink was withdrawn (unverified or the tone test failed): stop capturing
+                // immediately and drop everything encoded but not yet sent.
+                callAudio.stopMicrophone()
+            }
+        case "audio.channel":
+            // The Android phone announced its direct Wi-Fi audio endpoint over the
+            // authenticated Bluetooth link. Opening still waits for a live call.
+            guard let host = packet.host,
+                  let port = packet.port, port > 0, port < 65536,
+                  let key = transport.audioSessionKey() else { return }
+            audioLink.configure(key: key)
+            audioLink.announce(host: host, port: port)
+            if isRemoteCallActive && callAudioCapability.canHearCaller {
+                audioLink.open()
+            }
         case "call.audio":
             // Frames only mean something once the call is answered and the iPhone is playing it:
             // audio captured while the Android phone is still ringing is not a conversation.
@@ -942,6 +1016,8 @@ final class BridgeStore: ObservableObject {
                   callAudio.isActive,
                   let payload = packet.audio,
                   let data = Data(base64Encoded: payload) else { return }
+            if let sequence = packet.audioSequence, !audioFrameGate.accept(sequence) { return }
+            isCallAudioOverWiFi = source == .wifi
             callAudio.play(data)
             isCallAudioLive = callAudio.isActive
             if currentRelayedCall != nil {
