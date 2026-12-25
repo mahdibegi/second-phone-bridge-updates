@@ -320,6 +320,15 @@ class BridgePeripheral(private val service: BridgeService) {
             .put("uplinkCapability", callAudio.currentUplinkCapability().wire))
     }
 
+    /**
+     * Registers a call that this phone is dialing on behalf of a connected device, so the
+     * phone-state receiver starts the audio relay the moment the call goes active. Without
+     * this, calls placed from the PWA dialer would never carry audio.
+     */
+    fun setActiveCall(phone: String?) {
+        activeCallNumber = phone
+    }
+
     fun sendCallState(state: String) {
         sendSecure(JSONObject().put("type", "call.state").put("detail", state))
         when (state) {

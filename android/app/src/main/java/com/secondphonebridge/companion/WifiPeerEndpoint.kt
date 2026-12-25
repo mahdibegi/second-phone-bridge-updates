@@ -1138,6 +1138,10 @@ internal class WifiPeerEndpoint(
                 extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
             }
             telecom.placeCall(android.net.Uri.parse("tel:${android.net.Uri.encode(phone)}"), extras)
+            // Register the call with the Bluetooth bridge so its phone-state receiver starts
+            // the audio relay the moment the call connects; a PWA-dialed call would otherwise
+            // never carry audio to the native iPhone app.
+            try { BridgeService.current?.bridge?.setActiveCall(phone) } catch (_: Exception) { }
             val response = versioned(JSONObject()
                 .put("type", "call.started")
                 .put("phone", phone)
