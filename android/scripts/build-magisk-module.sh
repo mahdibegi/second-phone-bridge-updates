@@ -12,6 +12,9 @@
 # ("Modules → Install from storage") on a rooted device.
 set -e
 
+# Always run from android/ so the privapp whitelist resolves regardless of the caller's CWD.
+cd "$(dirname "$0")/.."
+
 APK="${1:-app/build/outputs/apk/release/app-release.apk}"
 [ -f "$APK" ] || { echo "APK not found: $APK (build it with ./gradlew :app:assembleRelease, or pass a path)"; exit 1; }
 

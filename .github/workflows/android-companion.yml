@@ -146,17 +146,30 @@ jobs:
           version="$(grep -o 'versionName = "[^"]*"' android/app/build.gradle.kts | sed 's/.*"\(.*\)"/\1/')"
           echo "version=$version" >> "$GITHUB_ENV"
 
+      - name: Build the privileged-audio Magisk module
+        if: steps.release_gate.outputs.publish == 'true'
+        run: |
+          sh android/scripts/build-magisk-module.sh "$PWD/second-phone-bridge-android.apk"
+          sha256sum android/dist/SecondPhoneBridge-privapp-module.zip | awk '{print $1}' > second-phone-bridge-privapp-module.zip.sha256
+
       - name: Publish the latest release
         if: steps.release_gate.outputs.publish == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view latest > /dev/null 2>&1; then
-            gh release upload latest second-phone-bridge-android.apk second-phone-bridge-android.apk.sha256 --clobber
+            gh release upload latest \
+              second-phone-bridge-android.apk \
+              second-phone-bridge-android.apk.sha256 \
+              android/dist/SecondPhoneBridge-privapp-module.zip \
+              second-phone-bridge-privapp-module.zip.sha256 \
+              --clobber
           else
             gh release create latest \
               second-phone-bridge-android.apk \
               second-phone-bridge-android.apk.sha256 \
+              android/dist/SecondPhoneBridge-privapp-module.zip \
+              second-phone-bridge-privapp-module.zip.sha256 \
               --title "Android companion $version" \
-              --notes "Latest Android companion build. SHA-256 is in the checksum file."
+              --notes "Latest Android companion build. SHA-256 is in the checksum files. The privapp module zip installs the companion as a privileged system app for two-way call audio (see android/PRIVILEGED-AUDIO.md)."
           fi

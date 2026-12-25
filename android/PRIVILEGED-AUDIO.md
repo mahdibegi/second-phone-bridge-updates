@@ -54,6 +54,37 @@ you are willing to take that risk on.
    should now report two-way; the PWA/native app shows "two-way call audio" and the iPhone
    microphone button works during calls.
 
+### Without a PC: the release channel ships a ready module
+
+The `latest` release on the updates repository also contains
+`second-phone-bridge-privapp-module.zip` (plus a `.sha256`), built from the same signed APK the
+channel publishes. Download it on the phone, uninstall the ordinary companion, and flash it in
+the Magisk app — no computer needed for the packaging step.
+
+### Manual fallback (root shell, no module installer)
+
+If the module installer ever fails, the same overlay can be laid down by hand from a root shell
+(`adb shell` → `su`, or the app's terminal):
+
+```sh
+su
+MOD=/data/adb/modules/secondphonebridge_privapp
+mkdir -p $MOD/system/priv-app/SecondPhoneBridge $MOD/system/etc/permissions
+cp /sdcard/SecondPhoneBridge.apk $MOD/system/priv-app/SecondPhoneBridge/SecondPhoneBridge.apk
+cp /sdcard/privapp-permissions-com.secondphonebridge.companion.xml \
+   $MOD/system/etc/permissions/privapp-permissions-com.secondphonebridge.companion.xml
+cat > $MOD/module.prop <<'EOF'
+id=secondphonebridge_privapp
+name=Second Phone Bridge (privileged call audio)
+version=1.0
+versionCode=1
+author=PhoneBridge
+description=Privileged install of the Second Phone Bridge companion for two-way call audio.
+EOF
+chmod -R 644 $MOD/system; chmod 644 $MOD/module.prop
+reboot
+```
+
 ## Verifying
 
 ```bash
