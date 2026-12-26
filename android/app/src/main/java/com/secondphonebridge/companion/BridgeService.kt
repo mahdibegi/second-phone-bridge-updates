@@ -99,6 +99,22 @@ class BridgeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiping the launcher task away must not take the bridge down silently: bring the
+        // foreground service straight back so the BLE link and the queues keep working.
+        try {
+            val restart = Intent(applicationContext, BridgeService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                applicationContext.startForegroundService(restart)
+            } else {
+                @Suppress("DEPRECATION")
+                applicationContext.startService(restart)
+            }
+        } catch (_: Exception) {
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         if (::wifi.isInitialized) wifi.stop()
         if (::bridge.isInitialized) bridge.stop()
@@ -205,7 +221,52 @@ class BridgePeripheral(private val service: BridgeService) {
         }
     )
     private val callAudio = CallAudioBridge(context) { packet -> routeCallAudio(packet) }
+    // Packets the iPhone should not miss while it is away — incoming SMS, call events.
+    // They are held in order, persisted across restarts, sealed with the current session
+    // key at delivery time, and delivered oldest-first after the next handshake.
+    private val offlineQueue = ArrayDeque<JSONObject>()
+    private val maxOfflineQueue = 100
     @Volatile private var activeCallNumber: String? = null
+
+    init {
+        restoreOfflineQueue()
+    }
+
+    private fun saveOfflineQueue() {
+        val array = org.json.JSONArray()
+        synchronized(offlineQueue) { for (packet in offlineQueue) array.put(packet.toString()) }
+        context.getSharedPreferences("bridge.offline", Context.MODE_PRIVATE)
+            .edit().putString("packets", array.toString()).apply()
+    }
+
+    private fun restoreOfflineQueue() {
+        val stored = try {
+            context.getSharedPreferences("bridge.offline", Context.MODE_PRIVATE).getString("packets", null)
+        } catch (_: Exception) {
+            null
+        } ?: return
+        try {
+            val array = org.json.JSONArray(stored)
+            synchronized(offlineQueue) {
+                offlineQueue.clear()
+                for (index in 0 until array.length()) {
+                    try { offlineQueue.addLast(JSONObject(array.getString(index))) } catch (_: Exception) { }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Delivers the packets queued while the iPhone was away, oldest first, now that it is back. */
+    private fun flushOfflineQueue() {
+        val packets = synchronized(offlineQueue) {
+            val drained = offlineQueue.toList()
+            offlineQueue.clear()
+            drained
+        }
+        saveOfflineQueue()
+        for (packet in packets) sendSecure(packet)
+    }
     private val maxRealtimeChunks = 40
     private val sendLock = Any()
 
@@ -536,6 +597,9 @@ class BridgePeripheral(private val service: BridgeService) {
                 audioLink.start(audioKey)
                 announceAudioChannel()
             }
+            // The iPhone is authenticated and reachable again: everything it missed while it
+            // was away goes out now, oldest first, ahead of the fresh sync it will request.
+            flushOfflineQueue()
             // A link that returned during a live call restarts the capture that the disconnect
             // stopped, so the relayed audio resumes on its own.
             if (activeCallNumber != null) callAudio.start { activeCallNumber != null }
@@ -791,6 +855,19 @@ class BridgePeripheral(private val service: BridgeService) {
     }
 
     private fun sendSecure(packet: JSONObject) {
+        // While the iPhone is away, hold the packets it should not miss and deliver them in
+        // order after the next handshake. Live call-audio frames are never queued: stale
+        // speech is worthless.
+        if (sessionKey == null || connectedDevice == null) {
+            val type = packet.optString("type")
+            if (type == "call.audio" || type == "call.audio_status") return
+            synchronized(offlineQueue) {
+                if (offlineQueue.size >= maxOfflineQueue) offlineQueue.removeFirst()
+                offlineQueue.addLast(packet)
+            }
+            saveOfflineQueue()
+            return
+        }
         val frame = synchronized(sendLock) {
             val key = sessionKey ?: return
             try {

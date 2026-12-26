@@ -181,6 +181,43 @@ test("the Android companion runs fully without a privileged install", () => {
   assert.doesNotMatch(activity, /"su"|Runtime\.getRuntime\(\)\.exec/);
 });
 
+test("the weekly summary is computed on the phone from synced data alone", () => {
+  const app = read("app.js");
+  assert.match(app, /function weeklyActivity\(\)/);
+  assert.match(app, /function weeklySummaryCard\(\)/);
+  assert.match(app, /weeklySummaryCard\(\) \+/, "the summary card renders on Home");
+  // The summary must never leave the phone: no fetch, sockets or uploads in its code.
+  const start = app.indexOf("function weeklyActivity()");
+  const end = app.indexOf("function renderHome()");
+  const summary = app.slice(start, end);
+  assert.ok(summary.length > 0, "the weekly summary code was located");
+  assert.doesNotMatch(summary, /fetch\(|XMLHttpRequest|WebSocket|sendBeacon/);
+  for (const language of data.languages) {
+    for (const key of ["weeklyTitle", "weeklyEmpty", "busiest"]) {
+      assert.equal(typeof data.strings[language.code][key], "string", `${language.code} is missing ${key}`);
+      assert.ok(data.strings[language.code][key].length > 0, `${language.code}.${key} is empty`);
+    }
+  }
+});
+
+test("the companion survives reboot and holds packets while the iPhone is away", () => {
+  const manifest = read(path.join("android", "app", "src", "main", "AndroidManifest.xml"));
+  assert.match(manifest, /android\.permission\.RECEIVE_BOOT_COMPLETED/);
+  assert.match(manifest, /android\.intent\.action\.BOOT_COMPLETED/);
+  assert.match(manifest, /android\.intent\.action\.MY_PACKAGE_REPLACED/);
+  const service = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeService.kt"));
+  // The foreground service comes back after a swipe-away, and packets written while the
+  // iPhone is away are queued in order, persisted, and delivered oldest-first on reconnect.
+  assert.match(service, /fun onTaskRemoved/);
+  assert.match(service, /offlineQueue/);
+  assert.match(service, /fun flushOfflineQueue/);
+  assert.match(service, /fun saveOfflineQueue/);
+  assert.match(service, /flushOfflineQueue\(\)/);
+  const receiver = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BootReceiver.kt"));
+  assert.match(receiver, /startForegroundService/);
+  assert.match(receiver, /ACTION_MY_PACKAGE_REPLACED/);
+});
+
 test("the offline shell waits for the user before replacing the running version", () => {
   const worker = read("sw.js");
   const install = worker.slice(worker.indexOf('addEventListener("install"'), worker.indexOf('addEventListener("activate"'));
