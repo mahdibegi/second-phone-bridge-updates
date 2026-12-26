@@ -10,6 +10,8 @@ on:
 jobs:
   build:
     runs-on: macos-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -41,3 +43,13 @@ jobs:
           name: second-phone-bridge-ios-unsigned
           path: second-phone-bridge-unsigned.ipa
           if-no-files-found: error
+
+      - name: Publish the IPA to the ios-latest release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view ios-latest > /dev/null 2>&1 && \
+            gh release upload ios-latest second-phone-bridge-unsigned.ipa --clobber || \
+            gh release create ios-latest second-phone-bridge-unsigned.ipa \
+              --title "Second Phone Bridge (unsigned IPA)" \
+              --notes "Unsigned device IPA. Sideload it with Sideloadly or AltStore using your own Apple ID."
