@@ -1795,7 +1795,7 @@ private struct SettingsScreen: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(L10n.text("audioLiveNow", language: store.language))
-                            AVRoutePickerView()
+                            AudioRoutePicker()
                                 .frame(width: 30, height: 30)
                                 .accessibilityLabel(L10n.text("audioRoutePicker", language: store.language))
                         }
@@ -2080,6 +2080,13 @@ private struct QRCodeScanner: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: QRScannerController, context: Context) {
         uiViewController.onCode = onCode
     }
+}
+
+/// SwiftUI wrapper for the system AirPlay route picker, so AirPods can take the relayed
+/// call audio from inside the app's call-audio controls.
+private struct AudioRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView { AVRoutePickerView() }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) { }
 }
 
 private final class QRScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
