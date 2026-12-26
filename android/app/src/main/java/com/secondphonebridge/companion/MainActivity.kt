@@ -97,6 +97,10 @@ class MainActivity : Activity() {
     private val accentColor get() = Color.rgb(105, 78, 235)
     private val successColor get() = if (darkMode) Color.rgb(117, 218, 169) else Color.rgb(28, 144, 101)
 
+    // Guided call-audio setup state: returning from Developer options, and a pending mic grant.
+    private var audioSetupResuming = false
+    private var audioSetupWaitingPermission = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         updateMessage = getString(R.string.update_idle)
@@ -146,6 +150,13 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::smsRoleButton.isInitialized) refreshRoleButton()
+        // Returning from Developer options: continue the guided audio setup where it left off.
+        if (audioSetupResuming) {
+            audioSetupResuming = false
+            if (wirelessDebuggingEnabled()) {
+                window.decorView.post { if (hasMicrophoneAccess()) showAudioSetupStep3() else showAudioSetupStep2() }
+            }
+        }
         // Returning from the "Install unknown apps" screen: continue the update the user asked for.
         if (awaitingInstallPermission) {
             if (UpdateChecker.requestInstallPermission(this)) {
@@ -295,6 +306,7 @@ class MainActivity : Activity() {
         addGap(content, 12)
         content.addView(callAudioCard())
         content.addView(uplinkTestCard())
+        content.addView(audioSetupCard())
         addGap(content, 14)
         content.addView(privacyCard())
         val recentFiles = receivedFiles().take(4)
@@ -867,6 +879,129 @@ class MainActivity : Activity() {
         ).show()
     }
 
+    /** Card that starts the guided call-audio setup: wireless debugging, mic, path test. */
+    private fun audioSetupCard(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(surfaceColor, dp(22), lineColor)
+            setOnClickListener { startAudioSetup() }
+        }
+        val icon = TextView(this).apply {
+            text = "🧭"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(accentColor)
+            background = rounded(if (darkMode) Color.rgb(57, 48, 91) else Color.rgb(240, 236, 255), dp(24))
+        }
+        card.addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+        labels.addView(label(getString(R.string.audio_setup_title), 15f, textColor, true))
+        labels.addView(label(audioSetupStatus(), 12f, mutedColor))
+        card.addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(label("›", 24f, mutedColor))
+        return card
+    }
+
+    private fun startAudioSetup() {
+        when {
+            !wirelessDebuggingEnabled() -> showAudioSetupStep1()
+            !hasMicrophoneAccess() -> showAudioSetupStep2()
+            else -> showAudioSetupStep3()
+        }
+    }
+
+    private fun audioSetupStatus(): String = when {
+        !hasMicrophoneAccess() -> getString(R.string.audio_setup_step2_title)
+        !wirelessDebuggingEnabled() -> getString(R.string.audio_setup_step1_title)
+        else -> getString(R.string.audio_setup_step3_title)
+    }
+
+    private fun wirelessDebuggingEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return try {
+            android.provider.Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hasMicrophoneAccess(): Boolean =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun showAudioSetupStep1() {
+        val state = if (wirelessDebuggingEnabled()) R.string.audio_setup_step1_on else R.string.audio_setup_step1_off
+        val address = CallAudioWifiServer.wifiAddress()?.hostAddress
+        val message = getString(state) +
+            (address?.let { "\n\n" + getString(R.string.audio_setup_address, it) } ?: "")
+        AlertDialog.Builder(this)
+            .setTitle(R.string.audio_setup_step1_title)
+            .setMessage(message)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(
+                if (wirelessDebuggingEnabled()) R.string.continue_button else R.string.audio_setup_open_dev
+            ) { _, _ ->
+                if (wirelessDebuggingEnabled()) {
+                    showAudioSetupStep2()
+                } else {
+                    audioSetupResuming = true
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                    } catch (_: Exception) {
+                        audioSetupResuming = false
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun showAudioSetupStep2() {
+        if (hasMicrophoneAccess()) {
+            showAudioSetupStep3()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.audio_setup_step2_title)
+            .setMessage(R.string.audio_setup_step2_body)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.continue_button) { _, _ ->
+                audioSetupWaitingPermission = true
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), permissionsRequest)
+            }
+            .show()
+    }
+
+    private fun showAudioSetupStep3() {
+        val service = BridgeService.current
+        if (service == null) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.audio_setup_step3_title)
+                .setMessage(R.string.audio_check_needs_bridge)
+                .setPositiveButton(R.string.ok, null)
+                .show()
+            return
+        }
+        Toast.makeText(this, R.string.checking_audio, Toast.LENGTH_SHORT).show()
+        service.bridge.checkCallAudio { summary ->
+            runOnUiThread {
+                uiPreferences.edit().putString("audioSummary", summary).apply()
+                renderContent()
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.audio_setup_step3_title)
+                    .setMessage(
+                        summary + "\n\n" + if (service.bridge.callerAudioAvailable()) {
+                            getString(R.string.audio_setup_success)
+                        } else {
+                            getString(R.string.audio_setup_privileged)
+                        }
+                    )
+                    .setPositiveButton(R.string.ok, null)
+                    .show()
+            }
+        }
+    }
+
     private fun checkCallAudio() {
         val service = BridgeService.current
         if (service == null) {
@@ -1097,6 +1232,18 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == permissionsRequest) {
+            if (audioSetupWaitingPermission) {
+                audioSetupWaitingPermission = false
+                if (hasMicrophoneAccess()) {
+                    showAudioSetupStep3()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.audio_setup_step2_title)
+                        .setMessage(R.string.audio_setup_step2_denied)
+                        .setPositiveButton(R.string.ok, null)
+                        .show()
+                }
+            }
             if (hasBasePermissions() && identity != null) startBridgeService()
             refreshRoleButton()
             renderContent()

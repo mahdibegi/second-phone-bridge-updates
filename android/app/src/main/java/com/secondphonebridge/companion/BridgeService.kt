@@ -296,6 +296,9 @@ class BridgePeripheral(private val service: BridgeService) {
         }
     }
 
+    /** Whether the caller's voice can currently be captured on this phone. */
+    fun callerAudioAvailable(): Boolean = callAudio.currentCapability() == CallAudioBridge.Capability.DOWNLINK_ONLY
+
     /**
      * The device-level uplink test: plays a tone into an active call. The user then confirms
      * whether the other side heard it, and only that confirmation enables the microphone uplink.
