@@ -334,14 +334,18 @@ class BridgePeripheral(private val service: BridgeService) {
     }
 
     fun checkCallAudio(onComplete: (String) -> Unit) {
-        callAudio.probe(onResult = { _ ->
+        // The gateway probe needs a live call: it measures the real audio path, not assumptions.
+        callAudio.probeGateway(callActive = { activeCallNumber != null }) { _ ->
             val summary = audioSummary()
             context.getSharedPreferences("bridge.ui", Context.MODE_PRIVATE)
                 .edit().putString("audioSummary", summary).apply()
             service.updateStatus(context.getString(R.string.audio_check_complete))
             onComplete(summary)
-        }, force = true)
+        }
     }
+
+    /** Whether a cellular call is currently live on this phone (the probe needs one). */
+    fun hasActiveCall(): Boolean = activeCallNumber != null
 
     /** Direction-specific summary: what this phone can hear, and what was proven for the voice. */
     fun audioSummary(): String {

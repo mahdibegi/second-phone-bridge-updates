@@ -199,6 +199,7 @@ struct BridgePacket: Codable {
     var callID: String?
     var audioCapability: String?
     var uplinkCapability: String?
+    var gatewayMode: String?
     var audio: String?
     var audioSequence: Int?
     var host: String?
@@ -216,7 +217,7 @@ struct BridgePacket: Codable {
     var fileHash: String?
     var date: Date?
 
-    init(type: String, pairingID: String? = nil, publicKey: String? = nil, contacts: [PhoneContact]? = nil, conversations: [PhoneConversation]? = nil, calls: [PhoneCall]? = nil, sims: [PhoneSIM]? = nil, contactName: String? = nil, phone: String? = nil, text: String? = nil, messageID: String? = nil, simID: String? = nil, callID: String? = nil, audioCapability: String? = nil, uplinkCapability: String? = nil, audio: String? = nil, audioSequence: Int? = nil, host: String? = nil, port: Int? = nil, detail: String? = nil, contactID: String? = nil, photo: String? = nil, fileID: String? = nil, fileName: String? = nil, fileMime: String? = nil, fileSize: Int? = nil, fileChunkCount: Int? = nil, fileIndex: Int? = nil, fileChunk: String? = nil, fileHash: String? = nil, date: Date? = nil) {
+    init(type: String, pairingID: String? = nil, publicKey: String? = nil, contacts: [PhoneContact]? = nil, conversations: [PhoneConversation]? = nil, calls: [PhoneCall]? = nil, sims: [PhoneSIM]? = nil, contactName: String? = nil, phone: String? = nil, text: String? = nil, messageID: String? = nil, simID: String? = nil, callID: String? = nil, audioCapability: String? = nil, uplinkCapability: String? = nil, gatewayMode: String? = nil, audio: String? = nil, audioSequence: Int? = nil, host: String? = nil, port: Int? = nil, detail: String? = nil, contactID: String? = nil, photo: String? = nil, fileID: String? = nil, fileName: String? = nil, fileMime: String? = nil, fileSize: Int? = nil, fileChunkCount: Int? = nil, fileIndex: Int? = nil, fileChunk: String? = nil, fileHash: String? = nil, date: Date? = nil) {
         self.type = type
         self.pairingID = pairingID
         self.publicKey = publicKey
@@ -232,6 +233,7 @@ struct BridgePacket: Codable {
         self.callID = callID
         self.audioCapability = audioCapability
         self.uplinkCapability = uplinkCapability
+        self.gatewayMode = gatewayMode
         self.audio = audio
         self.audioSequence = audioSequence
         self.host = host
@@ -269,6 +271,7 @@ final class BridgeStore: ObservableObject {
     @Published private(set) var pendingIncomingCallerPhone: String?
     @Published private(set) var callAudioCapability: CallAudioCapability = .unknown
     @Published private(set) var callAudioUplink: CallAudioUplinkCapability = .unknown
+    @Published private(set) var callAudioGateway = ""
     @Published private(set) var callAudioDetail: String?
     @Published private(set) var isRemoteCallActive = false
     @Published private(set) var isCallAudioLive = false
@@ -744,6 +747,22 @@ final class BridgeStore: ObservableObject {
         isCallSpeakerOn = callAudio.isUsingSpeaker
     }
 
+    /// Silences the relayed microphone instantly; capture keeps running so unmuting is immediate.
+    func toggleCallMute() {
+        callAudio.setMuted(!callAudio.isMuted)
+    }
+
+    /// The gateway mode the Android phone measured, for the label in the call audio UI.
+    var callAudioGatewayLabel: String? {
+        switch callAudioGateway {
+        case "acoustic": return L10n.text("gatewayAcoustic", language: language)
+        case "listenOnly": return L10n.text("gatewayListenOnly", language: language)
+        case "digitalTwoWay": return L10n.text("gatewayDigitalTwoWay", language: language)
+        case "none": return L10n.text("gatewayNone", language: language)
+        default: return nil
+        }
+    }
+
     func openConversation(with contact: PhoneContact) -> PhoneConversation {
         if let existing = conversations.first(where: { $0.phone == contact.phone }) { return existing }
         let conversation = PhoneConversation(
@@ -949,6 +968,7 @@ final class BridgeStore: ObservableObject {
             statusMessage = packet.detail ?? "Call started on Android"
             callAudioCapability = CallAudioCapability(raw: packet.audioCapability)
             callAudioUplink = CallAudioUplinkCapability(raw: packet.uplinkCapability)
+            callAudioGateway = packet.gatewayMode ?? callAudioGateway
             if let phone = packet.phone {
                 currentRelayedCall = RelayedCallInfo(name: packet.contactName ?? phone, phone: phone, simID: packet.simID, direction: "outgoing", started: Date())
                 calls.insert(PhoneCall(contactName: packet.contactName ?? phone, phone: phone, direction: "outgoing", simID: packet.simID), at: 0)
@@ -989,6 +1009,7 @@ final class BridgeStore: ObservableObject {
         case "call.audio_status":
             callAudioCapability = CallAudioCapability(raw: packet.audioCapability)
             callAudioUplink = CallAudioUplinkCapability(raw: packet.uplinkCapability)
+            callAudioGateway = packet.gatewayMode ?? callAudioGateway
             callAudioDetail = packet.detail
             isCallAudioOverWiFi = source == .wifi
             if callAudioCapability == .unsupported {

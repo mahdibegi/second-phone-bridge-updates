@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 import AVFoundation
 import PhotosUI
 import UniformTypeIdentifiers
@@ -1768,10 +1769,21 @@ private struct SettingsScreen: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if store.isCallAudioLive {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 12) {
                             Label(L10n.text("audioLiveNow", language: store.language), systemImage: "waveform")
                                 .foregroundStyle(Color.accentColor)
                             Spacer(minLength: 0)
+                            Button {
+                                store.toggleCallMute()
+                            } label: {
+                                Image(systemName: store.callAudio.isMuted ? "mic.slash.fill" : "mic.fill")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(store.callAudio.isMuted ? Color.red : .secondary)
+                                    .frame(width: 36, height: 36)
+                                    .background((store.callAudio.isMuted ? Color.red : Color.secondary).opacity(0.12), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L10n.text("audioMute", language: store.language))
                             Button {
                                 store.toggleCallSpeaker()
                             } label: {
@@ -1783,9 +1795,16 @@ private struct SettingsScreen: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(L10n.text("audioLiveNow", language: store.language))
+                            AVRoutePickerView()
+                                .frame(width: 30, height: 30)
+                                .accessibilityLabel(L10n.text("audioRoutePicker", language: store.language))
                         }
                         Text(store.isCallAudioOverWiFi ? L10n.text("audioPathWiFi", language: store.language) : L10n.text("audioPathBluetooth", language: store.language))
                             .font(.caption).foregroundStyle(.secondary)
+                        if let gateway = store.callAudioGatewayLabel {
+                            Label(gateway, systemImage: "arrow.left.arrow.right")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Menu {
                         Button(L10n.text("audioGood", language: store.language)) { store.reportAudioQuality("good") }

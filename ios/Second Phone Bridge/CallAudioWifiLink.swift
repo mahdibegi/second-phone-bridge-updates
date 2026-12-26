@@ -26,6 +26,13 @@ final class CallAudioWifiLink: ObservableObject {
     private var wire: Wire?
     private var host: String?
     private var port: UInt16?
+    // UDP carries the audio frames with far lower latency than the TCP channel; the TCP
+    // connection stays up for the handshake and statuses, and the encrypted Bluetooth link
+    // is the mid-call fallback when UDP stops.
+    private var udpConnection: NWConnection?
+    private var udpWire: Wire?
+    private var udpActive = false
+    private var pingTimer: DispatchSourceTimer?
 
     func configure(key: SymmetricKey?) {
         sessionKey = key
@@ -61,23 +68,87 @@ final class CallAudioWifiLink: ObservableObject {
         }
         self.connection = connection
         connection.start(queue: wire.queue)
+
+        // The UDP audio channel: same address, one sealed datagram per packet.
+        let udpWire = Wire()
+        udpWire.onFrame = { [weak self] body in
+            guard let self else { return }
+            Task { @MainActor in self.handleFrame(body) }
+        }
+        self.udpWire = udpWire
+        let udpConnection = NWConnection(host: endpoint, port: nwPort, using: .udp)
+        udpConnection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            Task { @MainActor in
+                if case .ready = state { self.udpActive = true }
+                if case .failed = state { self.udpActive = false }
+                if case .cancelled = state { self.udpActive = false }
+            }
+        }
+        self.udpConnection = udpConnection
+        udpConnection.start(queue: udpWire.queue)
+        rearmUdpReceive()
+        startPings()
+    }
+
+    private func rearmUdpReceive() {
+        guard let udpConnection, udpWire != nil else { return }
+        udpConnection.receiveMessage { [weak self] data, _, _, error in
+            guard let self else { return }
+            if let data, !data.isEmpty {
+                self.udpWire?.consumeDatagram(data)
+            }
+            if error == nil {
+                self.rearmUdpReceive()
+            } else {
+                Task { @MainActor in self.udpActive = false }
+            }
+        }
+    }
+
+    /// A sealed ping a second keeps the phone's UDP route alive; it drops a stale peer itself.
+    private func startPings() {
+        guard let wire else { return }
+        let timer = DispatchSource.makeTimerSource(queue: wire.queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in
+                guard self.udpActive else { return }
+                self.send(BridgePacket(type: "call.audio_ping"))
+            }
+        }
+        timer.resume()
+        pingTimer = timer
     }
 
     func close() {
+        pingTimer?.cancel()
+        pingTimer = nil
+        udpConnection?.cancel()
+        udpConnection = nil
+        udpWire = nil
+        udpActive = false
         connection?.cancel()
         connection = nil
         wire = nil
         isConnected = false
     }
 
-    /// Seals, frames and sends one packet on the authenticated channel.
+    /// Seals and sends one packet: the low-latency UDP path first on Wi-Fi, then the TCP
+    /// channel, and the encrypted Bluetooth link stays as the mid-call fallback upstream.
     func send(_ packet: BridgePacket) {
-        guard isConnected, let key = sessionKey, let connection else { return }
+        guard let key = sessionKey else { return }
         do {
             let plain = try JSONEncoder().encode(packet)
             let sealed = try AES.GCM.seal(plain, using: key)
             let envelope = SecureEnvelope(type: "secure", combined: sealed.combined!.base64EncodedString())
             let body = try JSONEncoder().encode(envelope)
+            if udpActive, let udpConnection {
+                udpConnection.send(content: body, completion: .contentProcessed { _ in })
+                return
+            }
+            guard let connection else { return }
             var length = UInt32(body.count).bigEndian
             var framed = Data(bytes: &length, count: MemoryLayout<UInt32>.size)
             framed.append(body)
@@ -139,6 +210,11 @@ final class CallAudioWifiLink: ObservableObject {
             onStatus?("Call audio now travels over the direct Wi-Fi channel")
             return
         }
+        if packet.type == "audio.hello_ack" {
+            // The UDP datagram path is confirmed by the phone itself; audio flows here first.
+            udpActive = true
+            return
+        }
         if isConnected {
             onPacket?(packet)
         }
@@ -173,5 +249,10 @@ private final class Wire {
             buffer.removeSubrange(0..<(4 + length))
             onFrame?(body)
         }
+    }
+
+    /// UDP datagrams are single sealed envelopes with no length prefix.
+    func consumeDatagram(_ data: Data) {
+        onFrame?(data)
     }
 }

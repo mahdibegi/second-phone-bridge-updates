@@ -126,6 +126,13 @@ final class CallAudioEngine: ObservableObject {
     /// CallKit audio session is active. The store sets this before the engine captures.
     var microphoneUplinkEnabled = false
 
+    /// Mute keeps the capture running but drops its frames, so unmuting is instantaneous.
+    @Published private(set) var isMuted = false
+
+    func setMuted(_ muted: Bool) {
+        isMuted = muted
+    }
+
     /// Called with one encoded 20 ms frame of the iPhone microphone.
     var onUplinkFrame: ((Data) -> Void)?
 
@@ -317,7 +324,7 @@ final class CallAudioEngine: ObservableObject {
     }
 
     private func deliver(_ payload: Data) {
-        guard isActive, isCapturing else { return }
+        guard isActive, isCapturing, !isMuted else { return }
         onUplinkFrame?(payload)
     }
 

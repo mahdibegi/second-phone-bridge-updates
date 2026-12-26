@@ -86,6 +86,7 @@
     <string name="audio_uplink_unverified">Not tested yet: whether the iPhone microphone can enter calls stays unknown until the tone test runs during a real call.</string>
     <string name="audio_uplink_rejected">Not possible on this phone: the other side heard nothing. Calls stay spoken on the Android phone.</string>
     <string name="audio_check_complete">Call audio check complete</string>
+    <string name="audio_check_needs_call">This check needs a real, connected call: the probe measures the live audio path (speaker loop and downlink) during the call. Place or answer a call first, then run it again.</string>
     <string name="audio_setup_title">Set up call audio</string>
     <string name="audio_setup_step1_title">Step 1 · Wireless debugging</string>
     <string name="audio_setup_step1_off">Wireless debugging is off. Turn it on in Developer options — that screen shows this phone\'s Wi-Fi address and pairing port. Note: wireless debugging alone cannot grant call-audio capture; it is used together with the privileged install below.</string>

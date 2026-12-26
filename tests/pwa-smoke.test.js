@@ -243,6 +243,49 @@ test("the companion's Settings tab controls mirroring, default SIM and silent co
   assert.match(read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt")), /SyncSettings\.defaultSim\(context\)/);
 });
 
+test("a call-log entry can be deleted alone with a long-press and stays deleted across syncs", () => {
+  const app = read("app.js");
+  assert.match(app, /function deleteLiveCall\(id\)/);
+  assert.match(app, /DELETED_CALLS_KEY = "phonebridge\.pwa\.deletedCalls\.v1"/);
+  assert.match(app, /currentRoute\(\)\.name !== "call-log"/);
+  // The removal only touches this phone's mirrored copy: the sync filter keeps deleted
+  // entries out after every Android sync, while the original log stays on Android.
+  assert.match(app, /!deletedCalls\.has\(String\(call\.id\)\)/);
+  assert.match(app, /deletedCallIds\(\)\.has\(String\(call\.id\)\)/);
+  for (const language of data.languages) {
+    for (const key of ["deleteCallConfirm", "deleteCallDone"]) {
+      assert.equal(typeof data.strings[language.code][key], "string", `${language.code} is missing ${key}`);
+      assert.ok(data.strings[language.code][key].length > 0, `${language.code}.${key} is empty`);
+    }
+  }
+});
+
+test("the acoustic gateway is proven by a closed-loop in-call probe and streams over UDP", () => {
+  const companion = path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion");
+  const bridge = read(path.join(companion, "CallAudioBridge.kt"));
+  // The three honest modes, proven during a real call — never assumed from permissions.
+  for (const mode of ["DIGITAL_TWO_WAY", "LISTEN_ONLY", "ACOUSTIC", "NONE"]) {
+    assert.ok(bridge.includes(mode), `CallAudioBridge is missing gateway mode ${mode}`);
+  }
+  // The acoustic bridge is only believed when the phone hears its own tone through the air.
+  assert.match(bridge, /fun probeGateway/);
+  assert.match(bridge, /fun acousticLoopWorks/);
+  assert.match(bridge, /fun goertzel/);
+  assert.match(bridge, /enableAcousticSpeaker/);
+  assert.match(bridge, /MediaRecorder\.AudioSource\.MIC/);
+  assert.match(bridge, /"gatewayMode"/);
+  // UDP carries the audio frames on Wi-Fi, with the ping-health failover to Bluetooth.
+  const server = read(path.join(companion, "CallAudioWifiServer.kt"));
+  assert.match(server, /DatagramSocket/);
+  assert.match(server, /call\.audio_ping/);
+  assert.match(server, /udpHealthLoop/);
+  const link = read("ios/Second Phone Bridge/CallAudioWifiLink.swift");
+  assert.match(link, /receiveMessage/);
+  assert.match(link, /call\.audio_ping/);
+  const models = read("ios/Second Phone Bridge/BridgeModels.swift");
+  assert.match(models, /callAudioGateway/);
+});
+
 test("the offline shell waits for the user before replacing the running version", () => {
   const worker = read("sw.js");
   const install = worker.slice(worker.indexOf('addEventListener("install"'), worker.indexOf('addEventListener("activate"'));

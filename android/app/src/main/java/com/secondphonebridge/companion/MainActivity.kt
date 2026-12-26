@@ -1137,6 +1137,14 @@ class MainActivity : Activity() {
                 .show()
             return
         }
+        if (!service.bridge.hasActiveCall()) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.call_audio)
+                .setMessage(R.string.audio_check_needs_call)
+                .setPositiveButton(R.string.ok, null)
+                .show()
+            return
+        }
         Toast.makeText(this, R.string.checking_audio, Toast.LENGTH_SHORT).show()
         service.bridge.checkCallAudio { summary ->
             runOnUiThread {

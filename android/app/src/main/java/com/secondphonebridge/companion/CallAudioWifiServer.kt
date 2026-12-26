@@ -41,6 +41,11 @@ internal class CallAudioWifiServer(
     private val queueLock = Any()
     /** One permit per queued frame; the writer waits on this instead of blocking reads. */
     private val framesAvailable = java.util.concurrent.Semaphore(0)
+    // UDP carries the audio frames on Wi-Fi: far lower latency than the TCP channel, with the
+    // TCP connection kept for the handshake, statuses and mid-call failover.
+    private var udpSocket: java.net.DatagramSocket? = null
+    private val udpPeer = java.util.concurrent.atomic.AtomicReference<java.net.InetSocketAddress?>(null)
+    @Volatile private var lastUdpPing = 0L
 
     /** Packets waiting to be written; one 4-frame packet is 20 ms of audio. */
     private val maxQueuedPackets = 50
@@ -65,6 +70,15 @@ internal class CallAudioWifiServer(
             // Binds the wildcard address; the announced endpoint uses the phone's Wi-Fi IP.
             serverSocket = ServerSocket(0, 1)
             val server = serverSocket ?: return
+            try {
+                // The UDP audio endpoint shares the TCP port number (separate protocol space).
+                udpSocket = java.net.DatagramSocket(server.localPort)
+                udpSocket?.soTimeout = 1000
+                thread(name = "spb-call-audio-udp", isDaemon = true) { udpLoop() }
+                thread(name = "spb-call-audio-udp-health", isDaemon = true) { udpHealthLoop() }
+            } catch (_: Exception) {
+                udpSocket = null
+            }
             thread(name = "spb-call-audio-server", isDaemon = true) {
                 while (running.get()) {
                     val socket = try { server.accept() } catch (_: Exception) { break }
@@ -83,8 +97,66 @@ internal class CallAudioWifiServer(
         dropClient()
         try { serverSocket?.close() } catch (_: Exception) { }
         serverSocket = null
+        try { udpSocket?.close() } catch (_: Exception) { }
+        udpSocket = null
+        udpPeer.set(null)
         synchronized(queueLock) { outbound.clear() }
         framesAvailable.drainPermits()
+    }
+
+    private fun udpLoop() {
+        val socket = udpSocket ?: return
+        val buffer = ByteArray(65535)
+        while (running.get()) {
+            val datagram = java.net.DatagramPacket(buffer, buffer.size)
+            try { socket.receive(datagram) } catch (_: Exception) { continue }
+            val currentKey = key ?: continue
+            val envelope = try {
+                JSONObject(String(datagram.data, datagram.offset, datagram.length, Charsets.UTF_8))
+            } catch (_: Exception) { continue }
+            val decrypted = try { BridgeProtocol.decryptEnvelope(envelope, currentKey) } catch (_: Exception) { continue }
+            // A valid sealed datagram proves the peer holds the pairing key and fixes its address.
+            udpPeer.set(java.net.InetSocketAddress(datagram.address, datagram.port))
+            lastUdpPing = System.currentTimeMillis()
+            when (decrypted.optString("type")) {
+                "call.audio_ping" -> {
+                    lastUdpPing = System.currentTimeMillis()
+                    // Answer the pings so the iPhone knows the UDP route is really live.
+                    sendUdp(JSONObject().put("type", "audio.hello_ack"))
+                }
+                "audio.hello" -> sendUdp(JSONObject().put("type", "audio.hello_ack"))
+                "audio.hello_ack", "call.audio_status" -> { }
+                else -> onPacket(decrypted)
+            }
+        }
+    }
+
+    /** Marks the UDP peer dead when its pings stop, so audio fails over to Bluetooth mid-call. */
+    private fun udpHealthLoop() {
+        while (running.get()) {
+            try { Thread.sleep(1000) } catch (_: InterruptedException) { return }
+            if (!running.get()) return
+            if (udpPeer.get() != null && System.currentTimeMillis() - lastUdpPing > 6000) {
+                udpPeer.set(null)
+            }
+        }
+    }
+
+    private fun sendUdp(packet: JSONObject): Boolean {
+        val peer = udpPeer.get() ?: return false
+        val socket = udpSocket ?: return false
+        val currentKey = key ?: return false
+        val bytes = try {
+            BridgeProtocol.encryptPacket(packet, currentKey).toString().toByteArray(Charsets.UTF_8)
+        } catch (_: Exception) {
+            return false
+        }
+        return try {
+            socket.send(java.net.DatagramPacket(bytes, bytes.size, peer))
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun acceptClient(socket: Socket) {
@@ -119,6 +191,12 @@ internal class CallAudioWifiServer(
     /** Seals, frames and queues a call-audio packet. Returns false when no iPhone is listening. */
     fun sendAudio(packet: JSONObject): Boolean {
         val currentKey = key ?: return false
+        // Prefer the low-latency UDP path while the iPhone keeps pinging over it; a stale peer
+        // drops the route mid-call so the audio fails over to the encrypted Bluetooth link.
+        if (udpPeer.get() != null && System.currentTimeMillis() - lastUdpPing < 5000 && sendUdp(packet)) {
+            return true
+        }
+        udpPeer.set(null)
         if (!hasClient()) return false
         val frame = try {
             BridgeProtocol.frame(BridgeProtocol.encryptPacket(packet, currentKey))
