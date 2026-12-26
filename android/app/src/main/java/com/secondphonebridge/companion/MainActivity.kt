@@ -741,6 +741,9 @@ class MainActivity : Activity() {
         content.addView(pairing)
         addGap(content, 12)
 
+        renderSyncSettings()
+        addGap(content, 12)
+
         val received = receivedFiles()
         val filesCard = sectionCard(getString(R.string.received_files), if (received.isEmpty()) getString(R.string.no_received_files) else getString(R.string.received_files_saved_here))
         if (received.isNotEmpty()) {
@@ -760,8 +763,130 @@ class MainActivity : Activity() {
         content.addView(about)
     }
 
-    private fun updateCard(): LinearLayout {
-        val card = sectionCard(
+    /** The mirror section: default SIM for replies, event toggles, and silent contacts. */
+    private fun renderSyncSettings() {
+        val card = sectionCard(getString(R.string.sync_section_title), getString(R.string.sync_section_body))
+
+        val defaultSim = SyncSettings.defaultSim(this)
+        card.addView(actionButton(
+            if (defaultSim.isBlank()) getString(R.string.sync_default_sim_none)
+            else {
+                val name = activeSimName(defaultSim)
+                getString(R.string.sync_default_sim_chosen, name ?: ("SIM $defaultSim"))
+            }
+        ) { chooseDefaultSim() })
+        addGap(card, 10)
+
+        listOf(
+            R.string.sync_toggle_sms to { enabled: Boolean -> SyncSettings.setSyncSms(this, enabled) },
+            R.string.sync_toggle_calls to { enabled: Boolean -> SyncSettings.setSyncCalls(this, enabled) },
+            R.string.sync_toggle_contacts to { enabled: Boolean -> SyncSettings.setSyncContacts(this, enabled) }
+        ).forEach { (titleRes, setter) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(4), 0, dp(4))
+            }
+            row.addView(label(getString(titleRes), 14f, textColor), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val toggle = android.widget.Switch(this).apply {
+                isChecked = when (titleRes) {
+                    R.string.sync_toggle_sms -> SyncSettings.syncSms(this@MainActivity)
+                    R.string.sync_toggle_calls -> SyncSettings.syncCalls(this@MainActivity)
+                    else -> SyncSettings.syncContacts(this@MainActivity)
+                }
+                setOnCheckedChangeListener { _, checked -> setter(checked); renderContent() }
+            }
+            row.addView(toggle)
+            card.addView(row)
+        }
+        addGap(card, 10)
+
+        val silent = SyncSettings.silentContacts(this)
+        card.addView(label(
+            getString(R.string.sync_silent_title) + "  ·  " + silent.size,
+            13f, textColor, true
+        ))
+        addGap(card, 4)
+        card.addView(label(
+            if (silent.isEmpty()) getString(R.string.sync_silent_empty) else silent.joinToString("، "),
+            12f, mutedColor
+        ))
+        addGap(card, 8)
+        card.addView(actionButton(getString(R.string.sync_silent_manage)) { manageSilentContacts() })
+        content.addView(card)
+    }
+
+    private fun activeSimName(subscriptionId: String): String? = try {
+        val manager = getSystemService(android.telephony.SubscriptionManager::class.java) ?: return null
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) null
+        else manager.activeSubscriptionInfoList.orEmpty()
+            .firstOrNull { it.subscriptionId.toString() == subscriptionId }
+            ?.displayName?.toString()?.takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun chooseDefaultSim() {
+        val subscriptions = try {
+            val manager = getSystemService(android.telephony.SubscriptionManager::class.java)
+            if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) emptyList()
+            else manager?.activeSubscriptionInfoList.orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val options = mutableListOf(getString(R.string.sync_default_sim_none))
+        val ids = mutableListOf("")
+        subscriptions.forEach { info ->
+            options.add(info.displayName?.toString()?.takeIf { it.isNotBlank() } ?: ("SIM ${info.simSlotIndex + 1}"))
+            ids.add(info.subscriptionId.toString())
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.sync_default_sim)
+            .setItems(options.toTypedArray()) { _, which ->
+                SyncSettings.setDefaultSim(this, ids[which])
+                renderContent()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun manageSilentContacts() {
+        val silent = SyncSettings.silentContacts(this).toList()
+        val options = mutableListOf(getString(R.string.sync_silent_add))
+        silent.forEach { options.add(it) }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.sync_silent_title)
+            .setItems(options.toTypedArray()) { _, which ->
+                if (which == 0) {
+                    addSilentContactDialog()
+                } else {
+                    SyncSettings.setSilent(this, silent[which - 1], silent = false)
+                    renderContent()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun addSilentContactDialog() {
+        val input = android.widget.EditText(this).apply {
+            hint = getString(R.string.sync_silent_input_hint)
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+            setSingleLine(true)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.sync_silent_add)
+            .setView(input)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.sync_silent_add) { _, _ ->
+                SyncSettings.setSilent(this, input.text.toString(), silent = true)
+                renderContent()
+            }
+            .show()
+    }
+
+    private fun updateCard(): LinearLayout {        val card = sectionCard(
             getString(R.string.update_title),
             getString(R.string.update_summary)
         )

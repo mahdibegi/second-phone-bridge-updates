@@ -23,9 +23,11 @@ class SmsReceiver : BroadcastReceiver() {
         val body = messages.joinToString(separator = "") { it.messageBody.orEmpty() }
         val timestamp = messages.firstOrNull()?.timestampMillis?.takeIf { it > 0 } ?: System.currentTimeMillis()
         val incoming = BridgeProtocol.resolveIncomingSms(context, phone, body, timestamp)
-        val service = BridgeService.current
-        service?.bridge?.sendIncomingSms(phone, body, incoming.messageID, incoming.dateMillis, incoming.read)
-        service?.wifi?.sendIncomingSms(phone, body, incoming.messageID, incoming.dateMillis, incoming.read)
+        val service = BridgeService.current ?: return
+        // The Settings tab decides what is mirrored: the whole SMS section, or this sender.
+        if (!SyncSettings.syncSms(context) || SyncSettings.isSilent(context, phone)) return
+        service.bridge.sendIncomingSms(phone, body, incoming.messageID, incoming.dateMillis, incoming.read)
+        service.wifi.sendIncomingSms(phone, body, incoming.messageID, incoming.dateMillis, incoming.read)
     }
 }
 
@@ -40,6 +42,8 @@ class CallStateReceiver : BroadcastReceiver() {
         when (state) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
                 if (lastState != state) {
+                    // The Settings tab decides whether calls are mirrored at all.
+                    if (!SyncSettings.syncCalls(context)) return
                     val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)?.takeIf { it.isNotBlank() } ?: "Unknown"
                     val subscription = intent.getIntExtra("subscription", -1)
                     callStartedAt = System.currentTimeMillis()
@@ -55,28 +59,34 @@ class CallStateReceiver : BroadcastReceiver() {
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
                 if (callStartedAt == 0L) callStartedAt = System.currentTimeMillis()
                 if (lastState != state) {
-                    bridge.sendCallState("active")
-                    wifi.sendCallState("active")
+                    if (SyncSettings.syncCalls(context)) {
+                        bridge.sendCallState("active")
+                        wifi.sendCallState("active")
+                    }
                 }
             }
             TelephonyManager.EXTRA_STATE_IDLE -> {
                 if (lastState != state) {
-                    bridge.sendCallState("idle")
-                    wifi.sendCallState("idle")
+                    if (SyncSettings.syncCalls(context)) {
+                        bridge.sendCallState("idle")
+                        wifi.sendCallState("idle")
+                    }
                     // Android writes the finished call to the call log shortly after the state
                     // returns to idle; deliver that real row so a missed call appears live.
                     val since = if (callStartedAt > 0) callStartedAt - 2_000 else System.currentTimeMillis() - 30_000
-                    val lookupContext = context.applicationContext
-                    Thread {
-                        for (attempt in 0 until 3) {
-                            if (attempt > 0) Thread.sleep(1_200)
-                            val entry = BridgeProtocol.latestCallJson(lookupContext, since)
-                            if (entry != null) {
-                                wifi.sendCallLogged(entry)
-                                break
+                    if (SyncSettings.syncCalls(context)) {
+                        val lookupContext = context.applicationContext
+                        Thread {
+                            for (attempt in 0 until 3) {
+                                if (attempt > 0) Thread.sleep(1_200)
+                                val entry = BridgeProtocol.latestCallJson(lookupContext, since)
+                                if (entry != null) {
+                                    wifi.sendCallLogged(entry)
+                                    break
+                                }
                             }
-                        }
-                    }.start()
+                        }.start()
+                    }
                 }
                 callStartedAt = 0
             }

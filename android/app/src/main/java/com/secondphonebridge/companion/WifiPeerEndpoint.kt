@@ -1019,7 +1019,8 @@ internal class WifiPeerEndpoint(
             reject("This Android device does not support SMS")
             return
         }
-        val requestedSim = packet.optString("simID").trim()
+        // The Settings tab's default SIM applies when the packet names none.
+        val requestedSim = packet.optString("simID").trim().ifBlank { SyncSettings.defaultSim(context) }
         val activeSubscriptions = activeSubscriptionIds()
         var resolvedSubscriptionId: Int? = null
         if (requestedSim.isNotBlank()) {

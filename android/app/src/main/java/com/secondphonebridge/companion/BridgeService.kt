@@ -748,7 +748,9 @@ class BridgePeripheral(private val service: BridgeService) {
             return
         }
         try {
-            val simId = packet.optString("simID")
+            // The Settings tab's default SIM applies when the packet names none.
+            var simId = packet.optString("simID")
+            if (simId.isBlank()) simId = SyncSettings.defaultSim(context)
             val manager = if (Build.VERSION.SDK_INT >= 31) {
                 val defaultManager = context.getSystemService(SmsManager::class.java)
                 if (simId.isNotBlank()) defaultManager.createForSubscriptionId(simId.toInt()) else defaultManager

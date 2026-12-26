@@ -218,6 +218,31 @@ test("the companion survives reboot and holds packets while the iPhone is away",
   assert.match(receiver, /ACTION_MY_PACKAGE_REPLACED/);
 });
 
+test("the companion's Settings tab controls mirroring, default SIM and silent contacts", () => {
+  const activity = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "MainActivity.kt"));
+  assert.match(activity, /renderSyncSettings\(\)/);
+  assert.match(activity, /chooseDefaultSim/);
+  assert.match(activity, /manageSilentContacts/);
+  const settings = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "SyncSettings.kt"));
+  for (const key of ["defaultSim", "syncSms", "syncCalls", "syncContacts", "silentContacts"]) {
+    assert.ok(settings.includes(key), `SyncSettings is missing ${key}`);
+  }
+  // The sync packet itself must honor the toggles and drop silent threads.
+  const protocol = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeProtocol.kt"));
+  assert.match(protocol, /SyncSettings\.syncContacts\(context\)/);
+  assert.match(protocol, /SyncSettings\.syncSms\(context\)/);
+  assert.match(protocol, /SyncSettings\.syncCalls\(context\)/);
+  assert.match(protocol, /SyncSettings\.silentContacts\(context\)/);
+  // The live receivers honor them too.
+  const receivers = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeReceivers.kt"));
+  assert.match(receivers, /SyncSettings\.syncSms\(context\)/);
+  assert.match(receivers, /SyncSettings\.isSilent\(context, phone\)/);
+  assert.match(receivers, /SyncSettings\.syncCalls\(context\)/);
+  // Both reply paths use the default SIM when the packet names none.
+  assert.match(read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeService.kt")), /SyncSettings\.defaultSim\(context\)/);
+  assert.match(read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "WifiPeerEndpoint.kt")), /SyncSettings\.defaultSim\(context\)/);
+});
+
 test("the offline shell waits for the user before replacing the running version", () => {
   const worker = read("sw.js");
   const install = worker.slice(worker.indexOf('addEventListener("install"'), worker.indexOf('addEventListener("activate"'));

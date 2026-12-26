@@ -570,14 +570,34 @@ internal object BridgeProtocol {
     fun syncPacket(context: Context, newerThanMillis: Long? = null): JSONObject {
         val packet = JSONObject()
             .put("type", "sync.result")
-            .put("contacts", contactsJson(context))
-            .put("conversations", conversationsJson(context, newerThanMillis))
-            .put("calls", callsJson(context))
+            // The Settings tab decides what is mirrored at all; switched-off sections go out
+            // empty so the iPhone drops its copies on the next sync instead of keeping stale
+            // data the user asked not to mirror.
+            .put("contacts", if (SyncSettings.syncContacts(context)) contactsJson(context) else org.json.JSONArray())
+            .put(
+                "conversations",
+                if (SyncSettings.syncSms(context)) conversationsJson(context, newerThanMillis) else org.json.JSONArray()
+            )
+            .put("calls", if (SyncSettings.syncCalls(context)) callsJson(context) else org.json.JSONArray())
             .put("sims", simsJson(context))
             .put("device", deviceStatusJson(context))
             .put("smsAccess", smsAccessJson(context))
             .put("callAccess", callAccessJson(context))
         if (newerThanMillis != null) packet.put("incremental", true)
+        // Silent contacts are never mirrored: drop their threads from the synced copy too.
+        val silent = SyncSettings.silentContacts(context)
+        if (silent.isNotEmpty()) {
+            val conversations = packet.optJSONArray("conversations")
+            if (conversations != null) {
+                val kept = org.json.JSONArray()
+                for (index in 0 until conversations.length()) {
+                    val thread = conversations.optJSONObject(index) ?: continue
+                    if (SyncSettings.normalize(thread.optString("phone")) in silent) continue
+                    kept.put(thread)
+                }
+                packet.put("conversations", kept)
+            }
+        }
         return packet
     }
 
