@@ -169,7 +169,9 @@ class CallAudioBridge(
     fun statusPacket(): JSONObject = JSONObject()
         .put("type", "call.audio_status")
         .put("audioCapability", capability.wire)
-        .put("uplinkCapability", currentUplinkCapability().wire)
+        // The closed acoustic loop is itself the uplink proof: a measured bridge overrides
+        // any stale rejection from an older tone test.
+        .put("uplinkCapability", if (currentGatewayMode() == GatewayMode.ACOUSTIC) UplinkCapability.CONFIRMED.wire else currentUplinkCapability().wire)
         .put("gatewayMode", currentGatewayMode().wire)
         .put("detail", diagnostic())
 
@@ -188,11 +190,12 @@ class CallAudioBridge(
         thread(name = "spb-call-audio", isDaemon = true) {
             val mode = currentGatewayMode()
             if (mode == GatewayMode.ACOUSTIC) {
-                // The acoustic bridge streams through the speakerphone: the phone's own mic
-                // hears the caller through the speaker, and the iPhone microphone plays out
-                // loud into the same room. No privileged permission is needed.
+                // The acoustic bridge streams through the speakerphone: the downlink comes
+                // from the digital source when this phone proved one, otherwise from the
+                // phone's own mic hearing the caller through the speaker. The uplink is the
+                // iPhone microphone played out loud. No privileged permission is needed.
                 enableAcousticSpeaker()
-                captureSource = MediaRecorder.AudioSource.MIC
+                if (captureSource == 0) captureSource = MediaRecorder.AudioSource.MIC
                 capability = Capability.DOWNLINK_ONLY
             } else if (captureSource == 0) {
                 captureSource = findCaptureSource()
@@ -315,21 +318,21 @@ class CallAudioBridge(
                 return@thread
             }
             val digital = digitalDownlinkWorks()
-            var loop = false
-            if (!digital) {
-                enableAcousticSpeaker()
-                loop = acousticLoopWorks()
-                if (!loop) restoreAcousticSpeaker()
-            }
+            // The acoustic loop is always measured, even when the digital downlink works:
+            // playing the iPhone microphone out loud through the speakerphone needs no
+            // privileged permission and gives the two-way bridge on an unrooted phone.
+            enableAcousticSpeaker()
+            val loop = acousticLoopWorks()
             val uplink = currentUplinkCapability()
             val mode = when {
+                loop -> GatewayMode.ACOUSTIC
                 digital && uplink == UplinkCapability.CONFIRMED -> GatewayMode.DIGITAL_TWO_WAY
                 digital -> GatewayMode.LISTEN_ONLY
-                loop -> GatewayMode.ACOUSTIC
                 else -> GatewayMode.NONE
             }
+            if (mode != GatewayMode.ACOUSTIC) restoreAcousticSpeaker()
             storeGatewayMode(mode)
-            if (mode == GatewayMode.ACOUSTIC) capability = Capability.DOWNLINK_ONLY
+            if (mode == GatewayMode.ACOUSTIC || mode == GatewayMode.DIGITAL_TWO_WAY) capability = Capability.DOWNLINK_ONLY
             if (mode == GatewayMode.NONE) capability = Capability.UNSUPPORTED
             emit(statusPacket())
             onResult(mode)
@@ -418,10 +421,11 @@ class CallAudioBridge(
         return Math.sqrt(Math.max(0.0, power)) / scale
     }
 
-    private fun uplinkDiagnostic(): String = when (currentUplinkCapability()) {
-        UplinkCapability.CONFIRMED -> "Your voice from the iPhone can enter calls on this phone"
-        UplinkCapability.UNVERIFIED -> "Whether the iPhone microphone can enter calls is unknown here; talk on the Android phone"
-        UplinkCapability.REJECTED -> "This phone does not put the iPhone microphone into the call; talk on the Android phone"
+    private fun uplinkDiagnostic(): String = when {
+        currentGatewayMode() == GatewayMode.ACOUSTIC -> "Your voice from the iPhone enters calls through the acoustic bridge"
+        currentUplinkCapability() == UplinkCapability.CONFIRMED -> "Your voice from the iPhone can enter calls on this phone"
+        currentUplinkCapability() == UplinkCapability.UNVERIFIED -> "Whether the iPhone microphone can enter calls is unknown here; talk on the Android phone"
+        else -> "This phone does not put the iPhone microphone into the call; talk on the Android phone"
     }
 
     private fun captureLoop(recorder: AudioRecord, callActive: () -> Boolean) {
