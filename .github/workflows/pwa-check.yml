@@ -67,4 +67,10 @@ jobs:
           node --check server.js
           node --check sw.js
       - name: Check manifest, shell assets and signaling service
-        run: node --test tests/pwa-smoke.test.js tests/signaling-server.test.js
+        run: |
+          set -o pipefail
+          node --test tests/pwa-smoke.test.js tests/signaling-server.test.js 2>&1 | tee /tmp/tap.log
+          if grep -q "^not ok" /tmp/tap.log; then
+            echo "Failing tests:"
+            grep -A 14 "^not ok" /tmp/tap.log
+          fi
