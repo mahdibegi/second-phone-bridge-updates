@@ -8,7 +8,7 @@
   const strings = DATA.strings;
   const wifiCopy = window.PhoneBridgeWifiCopy || {};
   const shellCopy = window.PhoneBridgeShellCopy || {};
-  const SHELL_VERSION = "1.8.5";
+  const SHELL_VERSION = "1.8.7";
   const wifiApi = window.PhoneBridgeWifi;
   const appView = document.getElementById("app-view");
   const tabbar = document.getElementById("tabbar");
@@ -113,6 +113,7 @@
       calls: [],
       sims: [],
       device: null,
+      contactsAccess: null,
       smsAccess: null,
       callAccess: null,
       lastSync: 0,
@@ -511,6 +512,19 @@
     }) || null;
   }
 
+  // Individually deleted call-log entries are remembered on this phone so the next Android
+  // sync does not bring them back: the original log stays on the Android phone untouched.
+  const DELETED_CALLS_KEY = "phonebridge.pwa.deletedCalls.v1";
+  function deletedCallIds() {
+    try { return new Set(JSON.parse(localStorage.getItem(DELETED_CALLS_KEY) || "[]")); }
+    catch (_) { return new Set(); }
+  }
+  function rememberDeletedCall(id) {
+    const ids = deletedCallIds();
+    ids.add(String(id));
+    try { localStorage.setItem(DELETED_CALLS_KEY, JSON.stringify(Array.from(ids).slice(-500))); } catch (_) { }
+  }
+
   function normalizeLiveCallItem(item, index, matchContact, simById) {
     if (!item || typeof item !== "object") return null;
     const contact = matchContact(item.phone);
@@ -593,9 +607,16 @@
       return conversation;
     });
 
+    const deletedCalls = deletedCallIds();
     const calls = (Array.isArray(packet.calls) ? packet.calls : []).map(function (item, index) {
       return normalizeLiveCallItem(item, index, matchContact, simById);
-    }).filter(Boolean);
+    }).filter(Boolean).filter(function (call) {
+      return !deletedCalls.has(String(call.id));
+    });
+
+    const contactsAccess = packet.contactsAccess && typeof packet.contactsAccess === "object" ? {
+      readContacts: packet.contactsAccess.readContacts === true
+    } : null;
 
     const device = packet.device && typeof packet.device === "object" ? {
       batteryLevel: Number.isFinite(Number(packet.device.batteryLevel)) ? Math.max(0, Math.min(100, Number(packet.device.batteryLevel))) : null,
@@ -616,7 +637,7 @@
       answerCalls: packet.callAccess.answerCalls === true
     } : null;
 
-    return { contacts: contacts, conversations: conversations, calls: calls, sims: sims, device: device, smsAccess: smsAccess, callAccess: callAccess };
+    return { contacts: contacts, contactsAccess: contactsAccess, conversations: conversations, calls: calls, sims: sims, device: device, smsAccess: smsAccess, callAccess: callAccess };
   }
 
   // An incremental sync carries only new messages; fold them into what is already known
@@ -627,6 +648,7 @@
     if (incoming.sims.length) current.sims = incoming.sims;
     if (incoming.device) current.device = incoming.device;
     current.calls = incoming.calls;
+    if (incoming.contactsAccess) current.contactsAccess = incoming.contactsAccess;
     if (incoming.smsAccess) current.smsAccess = incoming.smsAccess;
     if (incoming.callAccess) current.callAccess = incoming.callAccess;
     incoming.conversations.forEach(function (conversation) {
@@ -682,7 +704,7 @@
   }
 
   function mergeLiveCall(call) {
-    if (!call) return;
+    if (!call || deletedCallIds().has(String(call.id))) return;
     const index = state.live.calls.findIndex(function (item) { return String(item.id) === String(call.id); });
     if (index >= 0) state.live.calls[index] = Object.assign({}, state.live.calls[index], call);
     else state.live.calls.unshift(call);
@@ -1192,6 +1214,47 @@
     });
   }
 
+  function deleteLiveCall(id) {
+    const call = callFor(id);
+    if (!call) return;
+    if (!window.confirm(t("deleteCallConfirm").replace("{name}", personName(call)))) return;
+    rememberDeletedCall(id);
+    const source = state.sampleMode ? state.demo : state.live;
+    source.calls = source.calls.filter(function (item) { return String(item.id) !== String(id); });
+    render();
+    showToast(t("deleteCallDone"));
+  }
+
+  // Long-press on a call-log row opens the delete confirmation for that single entry.
+  let deletePressTimer = 0;
+  let deletePressStart = null;
+  document.addEventListener("touchstart", function (event) {
+    const row = event.target.closest('[data-action="open-call"]');
+    if (!row || currentRoute().name !== "call-log") return;
+    const touch = event.touches[0];
+    deletePressStart = { x: touch.clientX, y: touch.clientY };
+    window.clearTimeout(deletePressTimer);
+    deletePressTimer = window.setTimeout(function () {
+      deletePressTimer = 0;
+      deletePressStart = null;
+      deleteLiveCall(row.dataset.id);
+    }, 550);
+  }, { passive: true });
+  document.addEventListener("touchmove", function (event) {
+    if (!deletePressTimer || !deletePressStart) return;
+    const touch = event.touches[0];
+    if (Math.abs(touch.clientX - deletePressStart.x) > 12 || Math.abs(touch.clientY - deletePressStart.y) > 12) {
+      window.clearTimeout(deletePressTimer);
+      deletePressTimer = 0;
+    }
+  }, { passive: true });
+  ["touchend", "touchcancel"].forEach(function (kind) {
+    document.addEventListener(kind, function () {
+      window.clearTimeout(deletePressTimer);
+      deletePressTimer = 0;
+    }, { passive: true });
+  });
+
   function setDialNumber(number) {
     const route = currentRoute();
     route.data.dialNumber = number;
@@ -1572,6 +1635,85 @@
       (trailing || icon("chevron", 16)) + '</button>';
   }
 
+  // The weekly summary is computed on the phone from the synced data alone: nothing is
+  // fetched, sent or stored anywhere else. In sample mode it describes only the demo data.
+  function weeklyActivity() {
+    const data = sampleData();
+    const now = new Date();
+    const startMs = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
+    const dayLength = 24 * 60 * 60 * 1000;
+    const dayLabels = {};
+    const days = [];
+    for (let index = 0; index < 7; index += 1) {
+      const day = new Date(startMs + index * dayLength);
+      const key = day.toDateString();
+      if (!(key in dayLabels)) {
+        try { dayLabels[key] = new Intl.DateTimeFormat(locale(), { weekday: "narrow" }).format(day); }
+        catch (_) { dayLabels[key] = ""; }
+      }
+      days.push({ label: dayLabels[key], calls: 0, messages: 0 });
+    }
+    const contacts = {};
+    let calls = 0;
+    let messages = 0;
+    (data.calls || []).forEach(function (call) {
+      const time = new Date(call.date).getTime();
+      if (!Number.isFinite(time) || time < startMs || time >= startMs + 7 * dayLength) return;
+      const index = Math.floor((time - startMs) / dayLength);
+      days[index].calls += 1;
+      calls += 1;
+      const key = phoneDigits(personPhone(call)) || personName(call);
+      if (!key) return;
+      const entry = contacts[key] || (contacts[key] = { name: personName(call), count: 0 });
+      entry.count += 1;
+    });
+    (data.conversations || []).forEach(function (conversation) {
+      (conversation.messages || []).forEach(function (message) {
+        const time = new Date(message.date).getTime();
+        if (!Number.isFinite(time) || time < startMs || time >= startMs + 7 * dayLength) return;
+        const index = Math.floor((time - startMs) / dayLength);
+        days[index].messages += 1;
+        messages += 1;
+        const contact = displayContactForConversation(conversation);
+        const key = phoneDigits(contact.phone) || contact.name;
+        if (!key) return;
+        const entry = contacts[key] || (contacts[key] = { name: contact.name, count: 0 });
+        entry.count += 1;
+      });
+    });
+    const busiest = Object.keys(contacts).map(function (key) { return contacts[key]; })
+      .sort(function (a, b) { return b.count - a.count; }).slice(0, 3);
+    let max = 1;
+    days.forEach(function (day) { if (day.calls + day.messages > max) max = day.calls + day.messages; });
+    return { days: days, calls: calls, messages: messages, busiest: busiest, max: max };
+  }
+
+  function weeklySummaryCard() {
+    const summary = weeklyActivity();
+    if (!summary.calls && !summary.messages) {
+      return '<section class="section-block"><div class="section-heading"><h2>' + esc(t("weeklyTitle")) + '</h2></div>' +
+        '<div class="settings-card week-card"><p class="muted-note week-empty">' + esc(t("weeklyEmpty")) + '</p></div></section>';
+    }
+    const bars = summary.days.map(function (day) {
+      const messageHeight = Math.round(day.messages / summary.max * 100);
+      const callHeight = Math.round(day.calls / summary.max * 100);
+      return '<div class="week-bar"><div class="week-bar-track" role="img" aria-label="' +
+        esc(t("callsCount") + " " + day.calls + " · " + t("messagesCount") + " " + day.messages) + '">' +
+        '<div class="week-bar-messages" style="height:' + messageHeight + '%"></div>' +
+        '<div class="week-bar-calls" style="height:' + callHeight + '%"></div></div>' +
+        '<span class="week-bar-label">' + esc(day.label) + '</span></div>';
+    }).join("");
+    const busiest = summary.busiest.map(function (entry) {
+      return '<span class="week-contact">' + esc(entry.name) + ' · ' + entry.count + '</span>';
+    }).join("");
+    return '<section class="section-block"><div class="section-heading"><h2>' + esc(t("weeklyTitle")) + '</h2></div>' +
+      '<div class="settings-card week-card">' +
+      '<div class="week-chart">' + bars + '</div>' +
+      '<div class="week-totals"><span>' + esc(t("callsCount")) + ' · ' + summary.calls + '</span><span>' + esc(t("messagesCount")) + ' · ' + summary.messages + '</span></div>' +
+      (busiest ? '<div class="week-busiest"><strong>' + esc(t("busiest")) + '</strong>' + busiest + '</div>' : "") +
+      '</div></section>';
+  }
+
   function renderHome() {
     const data = sampleData();
     const calls = data.calls.slice().sort(function (a, b) { return b.date - a.date; });
@@ -1591,6 +1733,7 @@
     return '<section class="home-hero"><p class="eyebrow">' + esc(state.sampleMode ? t("sampleMode") : t("appName")) + '</p><h1>' + esc(t("greeting")) + '</h1><p class="hero-copy">' + esc(t("greetingSub")) + '</p></section>' +
       offlineBanner() + connectionCard() + liveCallCard() + modeNotice() + liveFileCard() +
       (hasStats ? '<section class="stats-grid" aria-label="' + esc(state.sampleMode ? t("sampleOnly") : t("liveBadge")) + '"><article class="stat-card"><span>' + esc(t("callsCount")) + '</span><strong>' + data.calls.length + '</strong></article><article class="stat-card"><span>' + esc(t("messagesCount")) + '</span><strong>' + data.conversations.length + '</strong></article><article class="stat-card"><span>' + esc(t("contactsCount")) + '</span><strong>' + data.contacts.length + '</strong></article></section>' : '') +
+      weeklySummaryCard() +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("quickSearch")) + '</h2></div><div class="quick-actions"><button class="quick-action" type="button" data-action="go-search">' + icon("search", 20) + '<span>' + esc(t("search")) + '</span></button><button class="quick-action" type="button" data-action="go-call-log">' + icon("list", 20) + '<span>' + esc(t("callLog")) + '</span></button></div></section>' +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("recentCalls")) + '</h2><button class="text-button" type="button" data-action="go-tab" data-tab="calls">' + esc(t("seeAll")) + '</button></div>' + recentCalls + '</section>' +
       '<section class="section-block"><div class="section-heading"><h2>' + esc(t("recentMessages")) + '</h2><button class="text-button" type="button" data-action="go-tab" data-tab="messages">' + esc(t("seeAll")) + '</button></div>' + recentMessages + '</section>' +
@@ -1672,6 +1815,16 @@
     return pageHeading(t("messages"), listSubtitle(), action) + modeNotice() + smsPermissionNotice() + listSearch(query, "messages-search", t("searchPlaceholder"), true) + body;
   }
 
+  // Honest status for a denied or revoked Android contact permission: the mirrored list is
+  // empty because Android sent nothing, not because the phone has no contacts.
+  function contactsPermissionNotice() {
+    if (state.sampleMode) return "";
+    const access = state.live.contactsAccess;
+    if (!access) return "";
+    if (access.readContacts !== false) return "";
+    return '<aside class="notice-card" role="status"><span aria-hidden="true">!</span><p>' + esc(t("contactsAccessDenied")) + '</p></aside>';
+  }
+
   function renderContacts(route) {
     const query = route.data.query || "";
     const contacts = sampleData().contacts.slice().sort(function (a, b) { return a.name.localeCompare(b.name, locale()); }).filter(function (contact) {
@@ -1682,7 +1835,7 @@
         return recordRowButton(contact, "open-contact", contact.name, contact.phone, '<span class="record-trailing">' + (state.sampleMode ? ruleChipHtml(contact) : '') + icon("chevron", 16) + '</span>');
       }).join("") + '</div>'
       : emptyListState(query, "emptyContacts");
-    return pageHeading(t("contacts"), listSubtitle()) + modeNotice() + listSearch(query, "contacts-search", t("searchPlaceholder"), true) + body;
+    return pageHeading(t("contacts"), listSubtitle()) + modeNotice() + contactsPermissionNotice() + listSearch(query, "contacts-search", t("searchPlaceholder"), true) + body;
   }
 
   function renderThread(route) {

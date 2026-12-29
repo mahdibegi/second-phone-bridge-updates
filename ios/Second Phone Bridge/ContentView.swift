@@ -1817,6 +1817,38 @@ private struct SettingsScreen: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 
+                Section(L10n.text("androidDevice", language: store.language)) {
+                    if store.isConnected {
+                        if let battery = store.androidBattery {
+                            Label(
+                                store.androidCharging
+                                    ? L10n.text("androidCharging", language: store.language).replacingOccurrences(of: "{level}", with: String(battery))
+                                    : L10n.text("androidBattery", language: store.language).replacingOccurrences(of: "{level}", with: String(battery)),
+                                systemImage: store.androidCharging ? "battery.100percent.bolt" : "battery.100percent"
+                            )
+                        }
+                        if let lastSync = store.androidLastSync {
+                            Label(
+                                L10n.text("androidLastSync", language: store.language)
+                                    .replacingOccurrences(of: "{time}", with: lastSync.formatted(date: .abbreviated, time: .shortened)),
+                                systemImage: "arrow.triangle.2.circlepath"
+                            ).foregroundStyle(.secondary)
+                        }
+                        if store.contactsAccessDenied {
+                            Label(L10n.text("contactsAccessDeniedIOS", language: store.language), systemImage: "person.slash")
+                                .foregroundStyle(.orange)
+                        }
+                        if !store.sims.isEmpty {
+                            ForEach(store.sims, id: \.id) { sim in
+                                Label(sim.name + (sim.number.isEmpty ? "" : " · " + sim.number), systemImage: "simcard")
+                            }
+                        }
+                    } else {
+                        Text(L10n.text("androidDeviceOffline", language: store.language))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+
                 Section(L10n.text("language", language: store.language)) {
                     Picker(L10n.text("language", language: store.language), selection: $store.language) {
                         ForEach(AppLanguage.allCases) { language in

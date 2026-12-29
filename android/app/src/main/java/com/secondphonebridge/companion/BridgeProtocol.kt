@@ -567,12 +567,20 @@ internal object BridgeProtocol {
             .put("charging", manager?.isCharging == true)
     }
 
+    /** The real contact permission state, so a denied or revoked grant is reported, not guessed. */
+    fun contactsAccessJson(context: Context): JSONObject = JSONObject()
+        .put(
+            "readContacts",
+            context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+
     fun syncPacket(context: Context, newerThanMillis: Long? = null): JSONObject {
         val packet = JSONObject()
             .put("type", "sync.result")
             // The Settings tab decides what is mirrored at all; switched-off sections go out
             // empty so the iPhone drops its copies on the next sync instead of keeping stale
             // data the user asked not to mirror.
+            .put("contactsAccess", contactsAccessJson(context))
             .put("contacts", if (SyncSettings.syncContacts(context)) contactsJson(context) else org.json.JSONArray())
             .put(
                 "conversations",

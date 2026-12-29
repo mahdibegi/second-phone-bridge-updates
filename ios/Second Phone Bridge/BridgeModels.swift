@@ -183,6 +183,17 @@ enum PairingError: LocalizedError {
     }
 }
 
+/// The Android phone's live device status, reported by the companion at each sync.
+struct DeviceStatus: Codable {
+    var batteryLevel: Int?
+    var charging: Bool?
+}
+
+/// The real contact permission state on Android: false means denied or revoked.
+struct ContactsAccess: Codable {
+    var readContacts: Bool?
+}
+
 struct BridgePacket: Codable {
     var type: String
     var pairingID: String?
@@ -191,6 +202,8 @@ struct BridgePacket: Codable {
     var conversations: [PhoneConversation]?
     var calls: [PhoneCall]?
     var sims: [PhoneSIM]?
+    var device: DeviceStatus?
+    var contactsAccess: ContactsAccess?
     var contactName: String?
     var phone: String?
     var text: String?
@@ -217,7 +230,7 @@ struct BridgePacket: Codable {
     var fileHash: String?
     var date: Date?
 
-    init(type: String, pairingID: String? = nil, publicKey: String? = nil, contacts: [PhoneContact]? = nil, conversations: [PhoneConversation]? = nil, calls: [PhoneCall]? = nil, sims: [PhoneSIM]? = nil, contactName: String? = nil, phone: String? = nil, text: String? = nil, messageID: String? = nil, simID: String? = nil, callID: String? = nil, audioCapability: String? = nil, uplinkCapability: String? = nil, gatewayMode: String? = nil, audio: String? = nil, audioSequence: Int? = nil, host: String? = nil, port: Int? = nil, detail: String? = nil, contactID: String? = nil, photo: String? = nil, fileID: String? = nil, fileName: String? = nil, fileMime: String? = nil, fileSize: Int? = nil, fileChunkCount: Int? = nil, fileIndex: Int? = nil, fileChunk: String? = nil, fileHash: String? = nil, date: Date? = nil) {
+    init(type: String, pairingID: String? = nil, publicKey: String? = nil, contacts: [PhoneContact]? = nil, conversations: [PhoneConversation]? = nil, calls: [PhoneCall]? = nil, sims: [PhoneSIM]? = nil, device: DeviceStatus? = nil, contactsAccess: ContactsAccess? = nil, contactName: String? = nil, phone: String? = nil, text: String? = nil, messageID: String? = nil, simID: String? = nil, callID: String? = nil, audioCapability: String? = nil, uplinkCapability: String? = nil, gatewayMode: String? = nil, audio: String? = nil, audioSequence: Int? = nil, host: String? = nil, port: Int? = nil, detail: String? = nil, contactID: String? = nil, photo: String? = nil, fileID: String? = nil, fileName: String? = nil, fileMime: String? = nil, fileSize: Int? = nil, fileChunkCount: Int? = nil, fileIndex: Int? = nil, fileChunk: String? = nil, fileHash: String? = nil, date: Date? = nil) {
         self.type = type
         self.pairingID = pairingID
         self.publicKey = publicKey
@@ -225,6 +238,8 @@ struct BridgePacket: Codable {
         self.conversations = conversations
         self.calls = calls
         self.sims = sims
+        self.device = device
+        self.contactsAccess = contactsAccess
         self.contactName = contactName
         self.phone = phone
         self.text = text
@@ -273,6 +288,10 @@ final class BridgeStore: ObservableObject {
     @Published private(set) var callAudioUplink: CallAudioUplinkCapability = .unknown
     @Published private(set) var callAudioGateway = ""
     @Published private(set) var callAudioDetail: String?
+    @Published private(set) var androidBattery: Int?
+    @Published private(set) var androidCharging = false
+    @Published private(set) var androidLastSync: Date?
+    @Published private(set) var contactsAccessDenied = false
     @Published private(set) var isRemoteCallActive = false
     @Published private(set) var isCallAudioLive = false
     @Published private(set) var isCallAudioSessionActive = false
@@ -878,6 +897,16 @@ final class BridgeStore: ObservableObject {
             if let incoming = packet.conversations { conversations = incoming }
             if let incoming = packet.calls { calls = incoming }
             if let incoming = packet.sims { sims = incoming }
+            // The Android phone reports its own device state and permission reality; nothing
+            // here is invented — a missing field simply keeps the last known value.
+            if let status = packet.device {
+                if let level = status.batteryLevel { androidBattery = max(0, min(100, level)) }
+                if let charging = status.charging { androidCharging = charging }
+            }
+            if let access = packet.contactsAccess, let read = access.readContacts {
+                contactsAccessDenied = !read
+            }
+            androidLastSync = Date()
             restoreQueuedMessages(queued)
             // Contact photos follow in their own packets; start from a clean cache so photos
             // removed on the Android phone disappear here too.

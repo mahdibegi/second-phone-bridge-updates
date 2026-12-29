@@ -286,6 +286,29 @@ test("the acoustic gateway is proven by a closed-loop in-call probe and streams 
   assert.match(models, /callAudioGateway/);
 });
 
+test("contact permission reality and device status are reported, never fabricated", () => {
+  const protocol = read(path.join("android", "app", "src", "main", "java", "com", "secondphonebridge", "companion", "BridgeProtocol.kt"));
+  // The sync packet carries the real contact permission state alongside the data.
+  assert.match(protocol, /fun contactsAccessJson\(context: Context\)/);
+  assert.match(protocol, /put\("contactsAccess", contactsAccessJson\(context\)\)/);
+  const app = read("app.js");
+  assert.match(app, /contactsAccess: contactsAccess/);
+  assert.match(app, /function contactsPermissionNotice/);
+  assert.match(app, /t\("contactsAccessDenied"\)/);
+  for (const language of data.languages) {
+    assert.equal(typeof wifiCopy[language.code].contactsAccessDenied, "string", `${language.code} is missing contactsAccessDenied`);
+    assert.ok(wifiCopy[language.code].contactsAccessDenied.length > 0, `${language.code}.contactsAccessDenied is empty`);
+  }
+  // The native iPhone app surfaces the device status and the last-sync time too.
+  const models = read("ios/Second Phone Bridge/BridgeModels.swift");
+  assert.match(models, /struct DeviceStatus: Codable/);
+  assert.match(models, /androidBattery/);
+  assert.match(models, /androidLastSync = Date\(\)/);
+  const view = read("ios/Second Phone Bridge/ContentView.swift");
+  assert.match(view, /androidDevice/);
+  assert.match(view, /androidLastSync/);
+});
+
 test("the offline shell waits for the user before replacing the running version", () => {
   const worker = read("sw.js");
   const install = worker.slice(worker.indexOf('addEventListener("install"'), worker.indexOf('addEventListener("activate"'));
