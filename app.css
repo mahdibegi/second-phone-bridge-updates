@@ -175,6 +175,19 @@ p { overflow-wrap: anywhere; }
 .dial-key { min-height: 48px; border: 1px solid var(--border); border-radius: 14px; color: var(--text); background: var(--surface-raised); font-size: 21px; font-weight: 650; cursor: pointer; }
 .dial-key:active { background: var(--accent-soft); }
 .dial-call-button { margin-top: 12px; }
+.week-card { padding: 14px; }
+.week-chart { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; align-items: end; direction: ltr; }
+.week-bar { display: grid; gap: 4px; justify-items: center; }
+.week-bar-track { display: flex; width: 100%; max-width: 26px; height: 92px; flex-direction: column-reverse; justify-content: flex-start; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-soft); }
+.week-bar-messages, .week-bar-calls { width: 100%; min-height: 0; }
+.week-bar-messages { background: var(--accent-soft); }
+.week-bar-calls { background: var(--accent); }
+.week-bar-label { font-size: 10px; color: var(--tertiary); font-weight: 650; }
+.week-totals { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; color: var(--text); font-size: 12px; font-weight: 650; }
+.week-busiest { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; }
+.week-busiest strong { color: var(--tertiary); font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.week-contact { padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); color: var(--text); font-size: 11.5px; }
+.week-empty { margin: 0; }
 .record-row { display: flex; width: 100%; min-width: 0; align-items: center; gap: 11px; padding: 12px; border: 1px solid var(--border); border-radius: 17px; color: var(--text); background: var(--surface); text-align: start; cursor: pointer; box-shadow: 0 2px 8px rgba(19, 26, 36, .025); }
 .record-row:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
 .avatar { display: grid; width: var(--avatar-size, 44px); height: var(--avatar-size, 44px); flex: 0 0 var(--avatar-size, 44px); place-items: center; border-radius: 50%; font-size: calc(var(--avatar-size, 44px) * .31); font-weight: 750; letter-spacing: .02em; }
